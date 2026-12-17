@@ -1,0 +1,21 @@
+# Local Redis for development: docker compose up -d
+# Reachable from this computer only. Production uses a managed Redis with a password and TLS (see README).
+name: ridepro
+services:
+  redis:
+    image: redis:7.4-alpine
+    container_name: ridepro-redis
+    # Queued jobs must survive restarts (appendonly) and never be evicted (noeviction). Cache entries all expire by themselves.
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+volumes:
+  redis-data:

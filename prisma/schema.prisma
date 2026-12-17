@@ -1,0 +1,834 @@
+// RidePro – Prisma schema (PostgreSQL)
+
+generator client {
+  provider        = "prisma-client-js"
+  // Loads a record and its relations in one query instead of one round trip per relation.
+  previewFeatures = ["relationJoins"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────── Enums ─────────────────────────
+
+enum Role {
+  USER
+  TRAINER
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum ApplicationStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  RESUBMISSION_REQUIRED
+}
+
+enum DocumentType {
+  NID
+  DRIVING_LICENSE
+  PROFILE_PHOTO
+  EXPERIENCE_CERTIFICATE
+  OTHER
+}
+
+enum DocumentStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum VehicleType {
+  CAR
+  MOTORBIKE
+  BICYCLE
+  SCOOTER
+}
+
+enum CourseLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum RecordStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum SlotOverrideType {
+  EXTRA
+  BLOCKED
+}
+
+enum BookingStatus {
+  PENDING // requested by the student, no trainer yet
+  TRAINER_ASSIGNED // admin picked a trainer, confirmation outstanding
+  CONFIRMED
+  REJECTED
+  CANCELLED
+  COMPLETED
+}
+
+enum NotificationType {
+  BOOKING_SUBMITTED
+  BOOKING_REQUEST
+  TRAINER_ASSIGNED
+  BOOKING_CONFIRMED
+  BOOKING_REJECTED
+  BOOKING_CANCELLED
+  BOOKING_COMPLETED
+  SESSION_REMINDER
+  SCHEDULE_CHANGE
+  REVIEW_RECEIVED
+  REVIEW_REPORTED
+  APPLICATION_SUBMITTED
+  APPLICATION_UPDATE
+  NEW_USER
+  PAYMENT_UPDATE
+  PAYMENT_SUBMITTED
+  ANNOUNCEMENT
+  SYSTEM
+}
+
+enum ReviewStatus {
+  VISIBLE
+  HIDDEN
+  REMOVED
+}
+
+enum PaymentMethod {
+  CASH
+  BKASH
+  NAGAD
+  BANK_TRANSFER
+  CARD
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAYMENT_SUBMITTED // student sent a transaction ID, pending admin verification
+  VERIFIED
+  REJECTED
+  REFUNDED
+}
+
+enum SubmissionStatus {
+  SUBMITTED
+  VERIFIED
+  REJECTED
+}
+
+enum AssignmentAction {
+  ASSIGNED
+  CHANGED
+  UNASSIGNED
+}
+
+enum MessageChannel {
+  WHATSAPP
+  SMS
+}
+
+// SENT means the provider accepted it. Only a provider receipt sets DELIVERED or READ.
+enum MessageStatus {
+  NOT_CONFIGURED
+  QUEUED
+  SENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SENT_MANUALLY
+}
+
+enum PayoutStatus {
+  PENDING
+  PAID
+}
+
+enum TransactionType {
+  CHARGE
+  REFUND
+  PAYOUT
+  ADJUSTMENT
+}
+
+enum AnnouncementAudience {
+  ALL
+  USERS
+  TRAINERS
+  SPECIFIC
+}
+
+// ───────────────────────── Identity ─────────────────────────
+
+model User {
+  id                String        @id @default(cuid())
+  name              String
+  email             String        @unique
+  phone             String?       @unique
+  passwordHash      String
+  passwordChangedAt DateTime? // sessions issued before this are rejected
+  role              Role          @default(USER)
+  status            AccountStatus @default(ACTIVE)
+  emailVerified     DateTime?
+  avatarKey         String? // private storage key, served through /api/users/:id/avatar
+  lastLoginAt       DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  deletedAt         DateTime?
+
+  profile              UserProfile?
+  trainerProfile       TrainerProfile?
+  applications         TrainerApplication[]      @relation("ApplicantApplications")
+  reviewedApplications TrainerApplication[]      @relation("ApplicationReviewer")
+  applicationEvents    TrainerApplicationEvent[]
+  bookings             Booking[]                 @relation("StudentBookings")
+  statusChanges        BookingStatusHistory[]
+  notifications        Notification[]
+  reviews              Review[]
+  announcements        Announcement[]
+  auditLogs            AuditLog[]
+  passwordResetTokens  PasswordResetToken[]
+  emailTokens          EmailVerificationToken[]
+  verifiedDocuments    TrainerDocument[]         @relation("DocumentVerifier")
+  recordedPayments     Payment[]                 @relation("PaymentRecorder")
+  transactions         Transaction[]
+  assignmentsMade      BookingAssignment[]
+  sessionLogs          SessionLog[]
+  paymentSubmissions   PaymentSubmission[]       @relation("SubmissionAuthor")
+  reviewedSubmissions  PaymentSubmission[]       @relation("SubmissionReviewer")
+
+  @@index([role, status])
+  @@index([createdAt])
+}
+
+model UserProfile {
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dateOfBirth        DateTime? @db.Date
+  gender             Gender?
+  address            String?
+  bio                String?
+  preferredAreaId    String?
+  preferredArea      Area?     @relation(fields: [preferredAreaId], references: [id], onDelete: SetNull)
+  emailNotifications Boolean   @default(true)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// ───────────────────────── Locations (Bangladesh) ─────────────────────────
+
+model Division {
+  id        String     @id @default(cuid())
+  name      String     @unique
+  slug      String     @unique
+  isActive  Boolean    @default(true)
+  districts District[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+}
+
+model District {
+  id         String   @id @default(cuid())
+  divisionId String
+  division   Division @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  name       String
+  slug       String   @unique
+  isActive   Boolean  @default(true)
+  areas      Area[]
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([divisionId, name])
+  @@index([divisionId])
+}
+
+model Area {
+  id         String   @id @default(cuid())
+  districtId String
+  district   District @relation(fields: [districtId], references: [id], onDelete: Restrict)
+  name       String
+  slug       String   @unique
+  latitude   Float?
+  longitude  Float?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  trainerLocations TrainerLocation[]
+  bookings         Booking[]
+  preferredBy      UserProfile[]
+
+  @@unique([districtId, name])
+  @@index([districtId])
+}
+
+// ───────────────────────── Courses ─────────────────────────
+
+model CourseCategory {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  slug        String       @unique
+  description String?
+  vehicleType VehicleType
+  status      RecordStatus @default(ACTIVE)
+  sortOrder   Int          @default(0)
+  courses     Course[]
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+}
+
+model Course {
+  id                 String         @id @default(cuid())
+  categoryId         String
+  category           CourseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  title              String
+  slug               String         @unique
+  summary            String
+  description        String
+  level              CourseLevel    @default(BEGINNER)
+  totalSessions      Int
+  sessionMinutes     Int            @default(60)
+  minPricePerSession Decimal        @db.Decimal(10, 2)
+  maxPricePerSession Decimal        @db.Decimal(10, 2)
+  price              Decimal        @db.Decimal(10, 2) // full package price in BDT, what the student pays
+  highlights         String[]
+  imageKey           String? // storage key, served through /api/courses/:id/image
+  isFeatured         Boolean        @default(false)
+  sortOrder          Int            @default(0)
+  status             RecordStatus   @default(ACTIVE)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  deletedAt          DateTime?
+
+  trainerCourses TrainerCourse[]
+  bookings       Booking[]
+
+  @@index([categoryId, status])
+}
+
+// ───────────────────────── Trainers ─────────────────────────
+
+model TrainerProfile {
+  id                  String    @id @default(cuid())
+  userId              String    @unique
+  user                User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  slug                String    @unique
+  headline            String
+  bio                 String
+  gender              Gender?
+  drivingYears        Int
+  teachingYears       Int
+  licenseNumber       String
+  licenseCategory     String
+  licenseVerified     Boolean   @default(false)
+  specializations     String[]
+  languages           String[]  @default(["Bangla", "English"])
+  baseDistrictId      String?
+  pricePerSession     Decimal   @db.Decimal(10, 2)
+  sessionMinutes      Int       @default(60)
+  showContact         Boolean   @default(false)
+  isAcceptingBookings Boolean   @default(true)
+  isSuspended         Boolean   @default(false)
+  ratingAvg           Float     @default(0)
+  ratingCount         Int       @default(0)
+  completedSessions   Int       @default(0)
+  approvedAt          DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  locations     TrainerLocation[]
+  courses       TrainerCourse[]
+  availability  Availability[]
+  slotOverrides AvailabilitySlot[]
+  bookings      Booking[]
+  reviews       Review[]
+  assignments   BookingAssignment[]
+
+  @@index([isSuspended, isAcceptingBookings])
+  @@index([ratingAvg])
+  @@index([pricePerSession])
+}
+
+model TrainerLocation {
+  id           String         @id @default(cuid())
+  trainerId    String
+  trainer      TrainerProfile @relation(fields: [trainerId], references: [id], onDelete: Cascade)
+  areaId       String
+  area         Area           @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  meetingPoint String?
+  createdAt    DateTime       @default(now())
+
+  @@unique([trainerId, areaId])
+  @@index([areaId])
+}
+
+model TrainerCourse {
+  id              String         @id @default(cuid())
+  trainerId       String
+  trainer         TrainerProfile @relation(fields: [trainerId], references: [id], onDelete: Cascade)
+  courseId        String
+  course          Course         @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  pricePerSession Decimal        @db.Decimal(10, 2)
+  isActive        Boolean        @default(true)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([trainerId, courseId])
+  @@index([courseId])
+}
+
+// Weekly recurring working hours. Times are minutes from midnight, Asia/Dhaka.
+model Availability {
+  id               String         @id @default(cuid())
+  trainerId        String
+  trainer          TrainerProfile @relation(fields: [trainerId], references: [id], onDelete: Cascade)
+  dayOfWeek        Int // 0 = Sunday … 6 = Saturday
+  startMinute      Int
+  endMinute        Int
+  slotMinutes      Int            @default(60)
+  bufferMinutes    Int            @default(0)
+  breakStartMinute Int?
+  breakEndMinute   Int?
+  isActive         Boolean        @default(true)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([trainerId, dayOfWeek])
+}
+
+// Date-specific overrides: extra working windows or blocked time (whole day or a range).
+model AvailabilitySlot {
+  id          String           @id @default(cuid())
+  trainerId   String
+  trainer     TrainerProfile   @relation(fields: [trainerId], references: [id], onDelete: Cascade)
+  date        DateTime         @db.Date
+  startMinute Int
+  endMinute   Int
+  type        SlotOverrideType
+  reason      String?
+  createdAt   DateTime         @default(now())
+
+  @@index([trainerId, date])
+}
+
+// ───────────────────────── Trainer applications ─────────────────────────
+
+model TrainerApplication {
+  id     String            @id @default(cuid())
+  userId String
+  user   User              @relation("ApplicantApplications", fields: [userId], references: [id], onDelete: Restrict)
+  status ApplicationStatus @default(DRAFT)
+
+  fullName    String
+  email       String
+  phone       String
+  dateOfBirth DateTime? @db.Date
+  gender      Gender?
+  address     String
+  divisionId  String?
+  districtId  String?
+  areaId      String?
+
+  drivingYears     Int
+  teachingYears    Int
+  licenseNumber    String
+  licenseCategory  String
+  specializations  String[]
+  preferredAreaIds String[]
+  workingDays      Int[]
+  bio              String
+
+  adminNotes     String? // internal, never returned to the applicant
+  decisionReason String? // shown to the applicant on reject / resubmission
+  submittedAt    DateTime?
+  reviewedAt     DateTime?
+  reviewedById   String?
+  reviewedBy     User?     @relation("ApplicationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  documents TrainerDocument[]
+  events    TrainerApplicationEvent[]
+
+  @@index([status, submittedAt])
+  @@index([userId])
+}
+
+model TrainerApplicationEvent {
+  id            String             @id @default(cuid())
+  applicationId String
+  application   TrainerApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  actorId       String?
+  actor         User?              @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  fromStatus    ApplicationStatus?
+  toStatus      ApplicationStatus
+  note          String?
+  isInternal    Boolean            @default(false)
+  createdAt     DateTime           @default(now())
+
+  @@index([applicationId, createdAt])
+}
+
+model TrainerDocument {
+  id            String             @id @default(cuid())
+  applicationId String
+  application   TrainerApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  type          DocumentType
+  storageKey    String             @unique // private path, never a public URL
+  originalName  String
+  mimeType      String
+  sizeBytes     Int
+  sha256        String
+  status        DocumentStatus     @default(PENDING)
+  reviewNote    String?
+  verifiedById  String?
+  verifiedBy    User?              @relation("DocumentVerifier", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt    DateTime?
+  createdAt     DateTime           @default(now())
+  deletedAt     DateTime?
+
+  @@index([applicationId, type])
+  @@index([status])
+}
+
+// ───────────────────────── Bookings ─────────────────────────
+
+model Booking {
+  id               String          @id @default(cuid())
+  code             String          @unique
+  userId           String
+  user             User            @relation("StudentBookings", fields: [userId], references: [id], onDelete: Restrict)
+  trainerId        String? // set by an admin, never by the student
+  trainer          TrainerProfile? @relation(fields: [trainerId], references: [id], onDelete: Restrict)
+  courseId         String
+  course           Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  areaId           String
+  area             Area            @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  startAt          DateTime        @db.Timestamptz(3)
+  endAt            DateTime        @db.Timestamptz(3)
+  price            Decimal         @db.Decimal(10, 2)
+  status           BookingStatus   @default(PENDING)
+  sessionsTotal    Int             @default(1)
+  sessionsDone     Int             @default(0)
+  contactPhone     String?
+  messagingConsent Boolean         @default(false) // student agreed to WhatsApp/SMS updates
+  studentNote      String?
+  trainerFeedback  String?
+  progressScore    Int? // 0-100 set by trainer on completion
+  rejectionReason  String?
+  cancelReason     String?
+  cancelledById    String?
+  assignedAt       DateTime?
+  confirmedAt      DateTime?
+  completedAt      DateTime?
+  cancelledAt      DateTime?
+  reminderSentAt   DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  history     BookingStatusHistory[]
+  assignments BookingAssignment[]
+  sessions    SessionLog[]
+  messages    MessageDelivery[]
+  review      Review?
+  payment     Payment?
+  // startAt/endAt always hold the next session; finished ones move to SessionLog.
+  // + exclusion constraints "booking_no_overlap" (per trainer) and
+  //   "booking_student_no_overlap" (per student) over active bookings, see migration SQL.
+
+  @@index([trainerId, startAt])
+  @@index([userId, startAt])
+  @@index([status])
+  @@index([startAt])
+  @@index([createdAt])
+  @@index([areaId])
+  @@index([courseId])
+}
+
+model BookingStatusHistory {
+  id          String         @id @default(cuid())
+  bookingId   String
+  booking     Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  fromStatus  BookingStatus?
+  toStatus    BookingStatus
+  changedById String?
+  changedBy   User?          @relation(fields: [changedById], references: [id], onDelete: SetNull)
+  reason      String?
+  createdAt   DateTime       @default(now())
+
+  @@index([bookingId, createdAt])
+}
+
+// Who was assigned to a booking, by which admin, and when.
+model BookingAssignment {
+  id           String           @id @default(cuid())
+  bookingId    String
+  booking      Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  trainerId    String
+  trainer      TrainerProfile   @relation(fields: [trainerId], references: [id], onDelete: Restrict)
+  action       AssignmentAction
+  assignedById String?
+  assignedBy   User?            @relation(fields: [assignedById], references: [id], onDelete: SetNull)
+  note         String?
+  createdAt    DateTime         @default(now())
+
+  @@index([bookingId, createdAt])
+  @@index([trainerId])
+}
+
+// One finished session of a course package.
+model SessionLog {
+  id            String   @id @default(cuid())
+  bookingId     String
+  booking       Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  number        Int
+  startAt       DateTime @db.Timestamptz(3)
+  endAt         DateTime @db.Timestamptz(3)
+  feedback      String?
+  progressScore Int?
+  loggedById    String?
+  loggedBy      User?    @relation(fields: [loggedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+
+  @@unique([bookingId, number])
+  @@unique([bookingId, startAt])
+}
+
+// ───────────────────────── Reviews ─────────────────────────
+
+model Review {
+  id             String         @id @default(cuid())
+  bookingId      String         @unique
+  booking        Booking        @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  userId         String
+  user           User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  trainerId      String
+  trainer        TrainerProfile @relation(fields: [trainerId], references: [id], onDelete: Restrict)
+  rating         Int
+  behaviorRating Int
+  comment        String
+  status         ReviewStatus   @default(VISIBLE)
+  isReported     Boolean        @default(false)
+  reportReason   String?
+  reportedAt     DateTime?
+  moderationNote String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([trainerId, status])
+  @@index([isReported])
+  @@index([userId])
+}
+
+// ───────────────────────── Payments ─────────────────────────
+
+model Payment {
+  id            String        @id @default(cuid())
+  bookingId     String        @unique
+  booking       Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  amount        Decimal       @db.Decimal(10, 2)
+  platformFee   Decimal       @db.Decimal(10, 2)
+  trainerAmount Decimal       @db.Decimal(10, 2)
+  method        PaymentMethod @default(CASH)
+  status        PaymentStatus @default(UNPAID)
+  payoutStatus  PayoutStatus  @default(PENDING)
+  reference     String?
+  paidAt        DateTime?
+  payoutAt      DateTime?
+  recordedById  String?
+  recordedBy    User?         @relation("PaymentRecorder", fields: [recordedById], references: [id], onDelete: SetNull)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  transactions Transaction[]
+  submissions  PaymentSubmission[]
+
+  @@index([status])
+  @@index([payoutStatus])
+  @@index([status, paidAt])
+  @@index([createdAt])
+}
+
+// A transaction ID a student sent for a payment. Only an admin review verifies it.
+// Partial unique indexes (migration SQL): one live submission per transaction ID,
+// one open submission per payment.
+model PaymentSubmission {
+  id            String           @id @default(cuid())
+  paymentId     String
+  payment       Payment          @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  submittedById String
+  submittedBy   User             @relation("SubmissionAuthor", fields: [submittedById], references: [id], onDelete: Restrict)
+  method        PaymentMethod    @default(BKASH)
+  channel       String           @default("MANUAL") // reserved for a future bKash Checkout integration
+  transactionId String
+  senderNumber  String
+  reference     String?
+  amount        Decimal          @db.Decimal(10, 2)
+  status        SubmissionStatus @default(SUBMITTED)
+  reviewedById  String?
+  reviewedBy    User?            @relation("SubmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt    DateTime?
+  reviewNote    String?
+  createdAt     DateTime         @default(now())
+
+  @@index([paymentId, createdAt])
+  @@index([status, createdAt])
+  @@index([transactionId])
+}
+
+model Transaction {
+  id        String          @id @default(cuid())
+  paymentId String
+  payment   Payment         @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  type      TransactionType
+  amount    Decimal         @db.Decimal(10, 2)
+  note      String?
+  actorId   String?
+  actor     User?           @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt DateTime        @default(now())
+
+  @@index([paymentId])
+  @@index([createdAt])
+}
+
+// ───────────────────────── Notifications & announcements ─────────────────────────
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      NotificationType
+  title     String
+  body      String
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+// Outbox and delivery log for WhatsApp and SMS.
+model MessageDelivery {
+  id                String         @id @default(cuid())
+  bookingId         String?
+  booking           Booking?       @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  channel           MessageChannel
+  event             String
+  toPhone           String
+  body              String
+  params            String[]
+  status            MessageStatus
+  attempts          Int            @default(0)
+  nextAttemptAt     DateTime?
+  providerMessageId String?        @unique
+  lastError         String?
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([bookingId])
+  @@index([createdAt])
+}
+
+model Announcement {
+  id             String               @id @default(cuid())
+  authorId       String
+  author         User                 @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  title          String
+  body           String
+  audience       AnnouncementAudience
+  recipientIds   String[]
+  recipientCount Int                  @default(0)
+  createdAt      DateTime             @default(now())
+
+  @@index([createdAt])
+}
+
+model ContactMessage {
+  id        String    @id @default(cuid())
+  name      String
+  email     String
+  phone     String?
+  subject   String
+  message   String
+  handledAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([createdAt])
+}
+
+// ───────────────────────── Platform ─────────────────────────
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action     String
+  targetType String
+  targetId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([action])
+  @@index([targetType, targetId])
+  @@index([createdAt])
+}
+
+model PlatformSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model RateLimitBucket {
+  key         String   @id
+  count       Int
+  windowStart DateTime
+}

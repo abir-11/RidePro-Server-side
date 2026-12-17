@@ -1,0 +1,14 @@
+import { mkdtempSync } from "fs";
+import os from "os";
+import path from "path";
+
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || "postgresql://ridepro:ridepro@localhost:5432/ridepro_test?schema=public";
+process.env.SESSION_SECRET = "test-secret-that-is-long-enough-for-hs256-signing";
+process.env.FRONTEND_ORIGIN = "http://localhost:3000";
+process.env.REQUIRE_EMAIL_VERIFICATION = "true";
+process.env.RESEND_API_KEY = "";
+// Set TEST_REDIS_URL to run the whole suite with the cache switched on.
+process.env.REDIS_ENABLED = process.env.TEST_REDIS_URL ? "true" : "false";
+process.env.REDIS_URL = process.env.TEST_REDIS_URL || "";
+process.env.STORAGE_DIR = process.env.STORAGE_DIR_TEST || mkdtempSync(path.join(os.tmpdir(), "ridepro-test-"));
+(process.env as Record<string, string>).NODE_ENV = "test";
