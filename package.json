@@ -4,6 +4,9 @@
   "private": true,
   "description": "RidePro REST API: Express + Prisma + PostgreSQL",
   "type": "commonjs",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "routes": "node scripts/gen-routes.mjs",
     "dev": "node scripts/gen-routes.mjs && tsx watch --env-file=.env src/server.ts",
@@ -16,7 +19,9 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
-    "db:reset": "prisma migrate reset --force"
+    "db:reset": "prisma migrate reset --force",
+    "postinstall": "prisma generate",
+    "vercel-build": "node scripts/gen-routes.mjs && prisma generate && tsc --noEmit && esbuild src/app.ts --bundle --platform=node --format=esm --target=node22 --packages=external --sourcemap --outfile=dist/app.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -40,6 +45,7 @@
     "eslint": "^9.39.5",
     "globals": "^17.15.0",
     "prisma": "^6.19.3",
+    "tsup": "^9.0.0",
     "tsx": "^4.23.16",
     "typescript": "5.9",
     "typescript-eslint": "^8.76.0",

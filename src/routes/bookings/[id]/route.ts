@@ -2,7 +2,7 @@ import { handler, ok, parseJson } from "~/lib/api";
 import { enforceRateLimit } from "~/lib/rate-limit";
 import { requireUser } from "~/lib/session";
 import { bookingActionSchema } from "~/lib/validations/booking";
-import { assignTrainer, cancelBooking, completeSession, confirmBooking, getBookingForActor, rejectBooking, scheduleSession, unassignTrainer } from "~/services/bookings";
+import { changeBike, assignTrainer, cancelBooking, completeSession, confirmBooking, getBookingForActor, rejectBooking, scheduleSession, unassignTrainer } from "~/services/bookings";
 
 export const GET = handler<{ id: string }>(async (_req, { params }) => {
   const me = await requireUser();
@@ -23,6 +23,9 @@ export const PATCH = handler<{ id: string }>(async (req, { params }) => {
       break;
     case "confirm":
       await confirmBooking(me, params.id);
+      break;
+    case "change-bike":
+      await changeBike(me, params.id, body.bikeId);
       break;
     case "reject":
       await rejectBooking(me, params.id, body.reason);

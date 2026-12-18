@@ -1,11 +1,7 @@
-import { clientIp, created, handler, parseJson } from "~/lib/api";
-import { enforceRateLimit } from "~/lib/rate-limit";
-import { registerSchema } from "~/lib/validations/auth";
-import { registerUser } from "~/services/users";
+import { handler } from "~/lib/api";
+import { forbidden } from "~/lib/errors";
 
-export const POST = handler(async (req) => {
-  await enforceRateLimit(`register:${clientIp(req)}`, 5, 60 * 60);
-  const input = await parseJson(req, registerSchema);
-  const user = await registerUser(input);
-  return created({ id: user.id, email: user.email });
+/** Email and password registration is closed. New accounts come from Google sign-in only. */
+export const POST = handler(async () => {
+  throw forbidden("Email and password registration is closed. Use Continue with Google.");
 });

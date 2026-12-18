@@ -16,3 +16,11 @@ export const PATCH = handler<{ id: string }>(async (req, { params }) => {
   await audit({ actorId: admin.id, action: "CONTACT_MESSAGE_HANDLED", targetType: "ContactMessage", targetId: params.id, metadata: { handled }, ipAddress: clientIp(req) });
   return ok({ handled });
 });
+
+export const DELETE = handler<{ id: string }>(async (req, { params }) => {
+  const admin = await requireUser(["ADMIN"]);
+  const r = await prisma.contactMessage.deleteMany({ where: { id: params.id } });
+  if (r.count === 0) throw notFound("Message not found.");
+  await audit({ actorId: admin.id, action: "CONTACT_MESSAGE_DELETED", targetType: "ContactMessage", targetId: params.id, ipAddress: clientIp(req) });
+  return ok({ deleted: true });
+});

@@ -43,3 +43,9 @@ export async function markRead(userId: string, ids: string[] | "all") {
   const r = await prisma.notification.updateMany({ where, data: { readAt: new Date() } });
   return r.count;
 }
+
+/** Deletes the caller's own notifications: the given ones, or everything already read. */
+export async function deleteNotifications(userId: string, ids: string[] | "read") {
+  const where = ids === "read" ? { userId, readAt: { not: null } } : { userId, id: { in: ids } };
+  return (await prisma.notification.deleteMany({ where })).count;
+}

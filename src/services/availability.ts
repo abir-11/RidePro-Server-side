@@ -73,13 +73,13 @@ const loadCourse = (courseId: string, db: Tx) =>
 
 /**
  * Everything needed to answer "can RidePro run this course here, then?" for a range of dates.
- * Students only ever see the combined result, never which trainers are free.
+ * Without a chosen trainer, students only see the combined result.
  */
-async function loadPool(course: Awaited<ReturnType<typeof loadCourse>>, courseId: string, areaId: string, from: string, to: string, db: Tx) {
+async function loadPool(course: Awaited<ReturnType<typeof loadCourse>>, courseId: string, areaId: string, from: string, to: string, db: Tx, bikeId?: string) {
   if (!course) throw notFound("This course is not available.");
   const vehicleType = course.category.vehicleType;
   const during = { startAt: { lt: dhakaToUtc(to, 1440) }, endAt: { gt: dhakaToUtc(from, 0) } };
-  const [trainers, waiting] = await Promise.all([
+  const [trainers, waiting, bike] = await Promise.all([
     db.trainerProfile.findMany({
       where: {
         ...assignableTrainerWhere,
@@ -95,25 +95,28 @@ async function loadPool(course: Awaited<ReturnType<typeof loadCourse>>, courseId
       },
     }),
     // Requests nobody is assigned to yet still need one of these trainers.
-    db.booking.findMany({ where: { status: "PENDING", trainerId: null, areaId, course: { category: { vehicleType } }, ...during }, select: { startAt: true, endAt: true } }),
+    db.booking.findMany({ where: { status: "PENDING", trainerId: null, areaId, course: { category: { vehicleType } }, ...during }, select: { startAt: true, endAt: true, preferredTrainerId: true } }),
+    bikeId ? db.booking.findMany({ where: { bikeId, status: { in: ACTIVE_STATUSES }, ...during }, select: { startAt: true, endAt: true } }) : [],
   ]);
-  return { sessionMinutes: course.sessionMinutes, trainers, waiting };
+  return { sessionMinutes: course.sessionMinutes, trainers, waiting, bike };
 }
 
-function slotsFromPool(pool: Awaited<ReturnType<typeof loadPool>>, date: string, earliest: Date): Slot[] {
+/** With `trainerId`, only that trainer's hours count, and requests for the same trainer hold their time. */
+function slotsFromPool(pool: Awaited<ReturnType<typeof loadPool>>, date: string, earliest: Date, trainerId?: string): Slot[] {
   const starts = new Set<number>();
   const perTrainer = pool.trainers.map((t) => {
     const overrides = t.slotOverrides.filter((o) => o.date.toISOString().slice(0, 10) === date);
     // Offer lessons of the course's own length inside each trainer's working hours.
-    for (const s of generateSlots({ date, rules: t.availability.map((r) => ({ ...r, slotMinutes: pool.sessionMinutes })), overrides, defaultSlotMinutes: pool.sessionMinutes })) starts.add(s.startMinute);
-    return { windows: openWindows({ date, rules: t.availability, overrides }), bookings: t.bookings };
+    for (const s of generateSlots({ date, rules: t.availability.map((r) => ({ ...r, slotMinutes: pool.sessionMinutes })), overrides, defaultSlotMinutes: pool.sessionMinutes })) if (!trainerId || trainerId === t.id) starts.add(s.startMinute);
+    return { id: t.id, windows: openWindows({ date, rules: t.availability, overrides }), bookings: t.bookings };
   });
   return [...starts].sort((a, b) => a - b).map((startMinute) => {
     const endMinute = startMinute + pool.sessionMinutes;
     const range = { startAt: dhakaToUtc(date, startMinute), endAt: dhakaToUtc(date, endMinute) };
-    const free = perTrainer.filter((t) => t.windows.some((w) => w.start <= startMinute && w.end >= endMinute) && !t.bookings.some((b) => overlaps(b, range))).length;
-    const waiting = pool.waiting.filter((b) => overlaps(b, range)).length;
-    const reason = range.startAt < earliest ? ("past" as const) : free - waiting <= 0 ? ("booked" as const) : undefined;
+    const free = perTrainer.filter((t) => t.windows.some((w) => w.start <= startMinute && w.end >= endMinute) && !t.bookings.some((b) => overlaps(b, range)));
+    const waiting = pool.waiting.filter((b) => overlaps(b, range));
+    const chosenBusy = !!trainerId && (!free.some((t) => t.id === trainerId) || waiting.some((b) => b.preferredTrainerId === trainerId));
+    const reason = range.startAt < earliest ? ("past" as const) : free.length - waiting.length <= 0 || chosenBusy || pool.bike.some((b) => overlaps(b, range)) ? ("booked" as const) : undefined;
     return { startMinute, endMinute, startAt: range.startAt.toISOString(), endAt: range.endAt.toISOString(), available: !reason, ...(reason ? { reason } : {}) };
   });
 }
@@ -124,24 +127,26 @@ async function bookingRange(now: Date) {
   return { today, last: addDays(today, settings.bookingHorizonDays), earliest: new Date(now.getTime() + settings.minLeadHours * 3600_000) };
 }
 
-/** Times a student can request for a course in an area on one date. */
-export async function getCourseSlots(courseId: string, areaId: string, date: string, db: Tx = prisma, now = new Date()): Promise<Slot[]> {
+export type Choice = { trainerId?: string; bikeId?: string };
+
+/** Times a student can request for a course in an area on one date, for a chosen trainer and bike if given. */
+export async function getCourseSlots(courseId: string, areaId: string, date: string, db: Tx = prisma, now = new Date(), choice: Choice = {}): Promise<Slot[]> {
   const [{ today, last, earliest }, course] = await Promise.all([bookingRange(now), loadCourse(courseId, db)]);
   if (date < today || date > last) return [];
-  return slotsFromPool(await loadPool(course, courseId, areaId, date, date, db), date, earliest);
+  return slotsFromPool(await loadPool(course, courseId, areaId, date, date, db, choice.bikeId), date, earliest, choice.trainerId);
 }
 
 /** What decides which trainers can teach a course in an area. */
 const POOL_MODELS: Model[] = ["Course", "CourseCategory", "TrainerProfile", "TrainerCourse", "TrainerLocation", "User"];
 
 /** Dates within the booking horizon that still have at least one free time. */
-export const getCourseDates = (courseId: string, areaId: string) => cached(`dates:${courseId}:${areaId}`, 30, [...POOL_MODELS, "Availability", "AvailabilitySlot", "Booking", "PlatformSetting"], () => loadCourseDates(courseId, areaId));
+export const getCourseDates = (courseId: string, areaId: string, choice: Choice = {}) => cached(`dates:${courseId}:${areaId}:${choice.trainerId ?? ""}:${choice.bikeId ?? ""}`, 30, [...POOL_MODELS, "Availability", "AvailabilitySlot", "Booking", "PlatformSetting"], () => loadCourseDates(courseId, areaId, choice));
 
-async function loadCourseDates(courseId: string, areaId: string, now = new Date()) {
+async function loadCourseDates(courseId: string, areaId: string, choice: Choice, now = new Date()) {
   const [{ today, last, earliest }, course] = await Promise.all([bookingRange(now), loadCourse(courseId, prisma)]);
-  const pool = await loadPool(course, courseId, areaId, today, last, prisma);
+  const pool = await loadPool(course, courseId, areaId, today, last, prisma, choice.bikeId);
   const dates: string[] = [];
-  if (pool.trainers.length) for (let d = today; d <= last; d = addDays(d, 1)) if (slotsFromPool(pool, d, earliest).some((s) => s.available)) dates.push(d);
+  if (pool.trainers.length) for (let d = today; d <= last; d = addDays(d, 1)) if (slotsFromPool(pool, d, earliest, choice.trainerId).some((s) => s.available)) dates.push(d);
   return { dates, from: today, to: last };
 }
 
@@ -161,6 +166,21 @@ async function loadCourseAreas(courseId: string) {
   });
   return areas.map((a) => ({ id: a.id, name: a.name, district: a.district.name }));
 }
+
+/** Trainers a student can ask for: verified, active, and teaching this kind of vehicle in the area. */
+export const getCourseTrainers = (courseId: string, areaId: string) =>
+  cached(`course-trainers:${courseId}:${areaId}`, 60, POOL_MODELS, async () => {
+    const course = await loadCourse(courseId, prisma);
+    if (!course) throw notFound("This course is not available.");
+    const { vehicleType } = course.category;
+    const rows = await prisma.trainerProfile.findMany({
+      where: { ...assignableTrainerWhere, isAcceptingBookings: true, locations: { some: { areaId } }, courses: { some: { isActive: true, course: { category: { vehicleType } } }, none: { courseId, isActive: false } } },
+      orderBy: [{ ratingAvg: "desc" }, { completedSessions: "desc" }, { id: "asc" }],
+      take: 50,
+      select: { id: true, slug: true, headline: true, gender: true, teachingYears: true, ratingAvg: true, ratingCount: true, user: { select: { id: true, name: true, avatarKey: true } } },
+    });
+    return rows.map((t) => ({ id: t.id, slug: t.slug, userId: t.user.id, name: t.user.name, hasAvatar: !!t.user.avatarKey, headline: t.headline, gender: t.gender, teachingYears: t.teachingYears, rating: Math.round(t.ratingAvg * 10) / 10, ratingCount: t.ratingCount }));
+  });
 
 const PAUSED = "Not accepting new bookings";
 

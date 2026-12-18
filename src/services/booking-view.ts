@@ -1,11 +1,14 @@
 import type { Prisma } from "@prisma/client";
 import type { SessionUser } from "~/lib/session";
 import { toNumber } from "~/lib/utils";
+import { bikeImageUrl } from "./bikes";
 
 export const bookingInclude = {
   user: { select: { id: true, name: true, email: true, phone: true } },
   trainer: { select: { id: true, slug: true, userId: true, ratingAvg: true, ratingCount: true, teachingYears: true, user: { select: { name: true, phone: true, avatarKey: true } } } },
   course: { select: { id: true, title: true, slug: true, totalSessions: true, sessionMinutes: true } },
+  bike: { select: { id: true, name: true, slug: true, imageKey: true, updatedAt: true, status: true } },
+  preferredTrainer: { select: { id: true, slug: true, user: { select: { name: true } } } },
   area: { select: { id: true, name: true, district: { select: { name: true } } } },
   review: { select: { id: true, rating: true } },
   payment: { select: { id: true, status: true, amount: true } },
@@ -20,6 +23,8 @@ export function presentBooking(b: LoadedBooking, role: SessionUser["role"]) {
   return {
     ...b,
     price: toNumber(b.price),
+    bike: b.bike && { id: b.bike.id, name: b.bike.name, slug: b.bike.slug, imageUrl: bikeImageUrl(b.bike) },
+    preferredTrainer: b.preferredTrainer && { id: b.preferredTrainer.id, slug: b.preferredTrainer.slug, name: b.preferredTrainer.user.name },
     payment: b.payment && { ...b.payment, amount: toNumber(b.payment.amount) },
     trainer: b.trainer && {
       id: b.trainer.id,

@@ -4,6 +4,8 @@ generator client {
   provider        = "prisma-client-js"
   // Loads a record and its relations in one query instead of one round trip per relation.
   previewFeatures = ["relationJoins"]
+  // native for local runs, rhel-openssl-3.0.x for Vercel Functions (Amazon Linux 2023).
+  binaryTargets   = ["native", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
@@ -44,6 +46,8 @@ enum DocumentType {
   DRIVING_LICENSE
   PROFILE_PHOTO
   EXPERIENCE_CERTIFICATE
+  CERTIFICATE
+  TRAINING_QUALIFICATION
   OTHER
 }
 
@@ -69,6 +73,25 @@ enum CourseLevel {
 enum RecordStatus {
   ACTIVE
   ARCHIVED
+}
+
+enum BikeStatus {
+  AVAILABLE
+  MAINTENANCE // temporarily out of service
+  ARCHIVED // hidden from the website
+}
+
+enum PasswordTokenPurpose {
+  RESET
+  TRAINER_ACTIVATION
+}
+
+enum EmailStatus {
+  PENDING
+  SENDING
+  SENT // accepted by the provider
+  SKIPPED // not sent on purpose, see lib/email.ts
+  FAILED
 }
 
 enum SlotOverrideType {
@@ -104,6 +127,9 @@ enum NotificationType {
   PAYMENT_SUBMITTED
   ANNOUNCEMENT
   SYSTEM
+  AUTH
+  MESSAGE
+  CONTACT_MESSAGE
 }
 
 enum ReviewStatus {
@@ -179,20 +205,22 @@ enum AnnouncementAudience {
 // ───────────────────────── Identity ─────────────────────────
 
 model User {
-  id                String        @id @default(cuid())
-  name              String
-  email             String        @unique
-  phone             String?       @unique
-  passwordHash      String
-  passwordChangedAt DateTime? // sessions issued before this are rejected
-  role              Role          @default(USER)
-  status            AccountStatus @default(ACTIVE)
-  emailVerified     DateTime?
-  avatarKey         String? // private storage key, served through /api/users/:id/avatar
-  lastLoginAt       DateTime?
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
-  deletedAt         DateTime?
+  id                  String        @id @default(cuid())
+  name                String
+  email               String        @unique
+  phone               String?       @unique
+  passwordHash        String? // null for accounts that only sign in with Google
+  googleId            String?       @unique // the Google account's permanent id ("sub")
+  passwordChangedAt   DateTime? // sessions issued before this are rejected
+  role                Role          @default(USER)
+  status              AccountStatus @default(ACTIVE)
+  emailVerified       DateTime?
+  avatarKey           String? // private storage key, served through /api/users/:id/avatar
+  lastLoginAt         DateTime?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+  deletedAt           DateTime?
+  canModerateMessages Boolean       @default(false) // admins only: may read student-trainer chats
 
   profile              UserProfile?
   trainerProfile       TrainerProfile?
@@ -214,6 +242,9 @@ model User {
   sessionLogs          SessionLog[]
   paymentSubmissions   PaymentSubmission[]       @relation("SubmissionAuthor")
   reviewedSubmissions  PaymentSubmission[]       @relation("SubmissionReviewer")
+  refreshSessions      RefreshSession[]
+  conversations        Conversation[]
+  chatMessages         Message[]
 
   @@index([role, status])
   @@index([createdAt])
@@ -234,14 +265,56 @@ model UserProfile {
   updatedAt          DateTime  @updatedAt
 }
 
+// One signed-in browser. The refresh token itself is never stored, only its hash, and it changes on every use.
+model RefreshSession {
+  id                String    @id @default(cuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash         String
+  previousTokenHash String? // accepted for a few seconds after a rotation, see lib/auth.ts
+  rotatedAt         DateTime  @default(now())
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  revokedReason     String?
+  userAgent         String?
+  ipAddress         String?
+  createdAt         DateTime  @default(now())
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+// A Google sign-in that still waits for its emailed code. Holds the identity Google confirmed.
+model OtpChallenge {
+  id         String    @id @default(cuid())
+  tokenHash  String    @unique // ties the challenge to one browser through an HTTP-only cookie
+  email      String
+  googleId   String
+  name       String
+  pictureUrl String?
+  nextPath   String?
+  codeHash   String? // keyed hash, null until a code was sent
+  expiresAt  DateTime
+  attempts   Int       @default(0)
+  sendCount  Int       @default(0)
+  lastSentAt DateTime?
+  consumedAt DateTime?
+  ipAddress  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([email, consumedAt])
+  @@index([expiresAt])
+}
+
 model PasswordResetToken {
-  id        String    @id @default(cuid())
+  id        String               @id @default(cuid())
+  purpose   PasswordTokenPurpose @default(RESET)
   userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tokenHash String    @unique
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String               @unique
   expiresAt DateTime
   usedAt    DateTime?
-  createdAt DateTime  @default(now())
+  createdAt DateTime             @default(now())
 
   @@index([userId])
 }
@@ -316,6 +389,7 @@ model CourseCategory {
   status      RecordStatus @default(ACTIVE)
   sortOrder   Int          @default(0)
   courses     Course[]
+  bikes       Bike[]
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
 }
@@ -345,6 +419,34 @@ model Course {
 
   trainerCourses TrainerCourse[]
   bookings       Booking[]
+
+  @@index([categoryId, status])
+}
+
+// A training vehicle. Grouped by the same categories as courses, so a bike fits every course of its category.
+model Bike {
+  id           String         @id @default(cuid())
+  categoryId   String
+  category     CourseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  name         String
+  slug         String         @unique
+  brand        String
+  model        String
+  year         Int?
+  engine       String? // e.g. "150 cc"
+  transmission String?
+  summary      String
+  description  String
+  features     String[]
+  imageKey     String? // storage key, served through /api/bikes/:id/image
+  status       BikeStatus     @default(AVAILABLE)
+  isFeatured   Boolean        @default(false)
+  sortOrder    Int            @default(0)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  deletedAt    DateTime?
+
+  bookings Booking[]
 
   @@index([categoryId, status])
 }
@@ -383,7 +485,9 @@ model TrainerProfile {
   courses       TrainerCourse[]
   availability  Availability[]
   slotOverrides AvailabilitySlot[]
-  bookings      Booking[]
+  bookings      Booking[]           @relation("AssignedBookings")
+  requestedIn   Booking[]           @relation("RequestedBookings")
+  conversations Conversation[]
   reviews       Review[]
   assignments   BookingAssignment[]
 
@@ -472,14 +576,17 @@ model TrainerApplication {
   districtId  String?
   areaId      String?
 
-  drivingYears     Int
-  teachingYears    Int
-  licenseNumber    String
-  licenseCategory  String
-  specializations  String[]
-  preferredAreaIds String[]
-  workingDays      Int[]
-  bio              String
+  drivingYears       Int
+  teachingYears      Int
+  licenseNumber      String
+  licenseCategory    String
+  specializations    String[]
+  preferredAreaIds   String[]
+  workingDays        Int[]
+  bio                String
+  previousExperience String? // earlier training work, in the applicant's words
+  qualifications     String?
+  requestedDocuments DocumentType[] // extra documents an admin asked for
 
   adminNotes     String? // internal, never returned to the applicant
   decisionReason String? // shown to the applicant on reject / resubmission
@@ -537,47 +644,52 @@ model TrainerDocument {
 // ───────────────────────── Bookings ─────────────────────────
 
 model Booking {
-  id               String          @id @default(cuid())
-  code             String          @unique
-  userId           String
-  user             User            @relation("StudentBookings", fields: [userId], references: [id], onDelete: Restrict)
-  trainerId        String? // set by an admin, never by the student
-  trainer          TrainerProfile? @relation(fields: [trainerId], references: [id], onDelete: Restrict)
-  courseId         String
-  course           Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
-  areaId           String
-  area             Area            @relation(fields: [areaId], references: [id], onDelete: Restrict)
-  startAt          DateTime        @db.Timestamptz(3)
-  endAt            DateTime        @db.Timestamptz(3)
-  price            Decimal         @db.Decimal(10, 2)
-  status           BookingStatus   @default(PENDING)
-  sessionsTotal    Int             @default(1)
-  sessionsDone     Int             @default(0)
-  contactPhone     String?
-  messagingConsent Boolean         @default(false) // student agreed to WhatsApp/SMS updates
-  studentNote      String?
-  trainerFeedback  String?
-  progressScore    Int? // 0-100 set by trainer on completion
-  rejectionReason  String?
-  cancelReason     String?
-  cancelledById    String?
-  assignedAt       DateTime?
-  confirmedAt      DateTime?
-  completedAt      DateTime?
-  cancelledAt      DateTime?
-  reminderSentAt   DateTime?
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
+  id                 String          @id @default(cuid())
+  code               String          @unique
+  userId             String
+  user               User            @relation("StudentBookings", fields: [userId], references: [id], onDelete: Restrict)
+  trainerId          String? // set by an admin, never by the student
+  trainer            TrainerProfile? @relation("AssignedBookings", fields: [trainerId], references: [id], onDelete: Restrict)
+  preferredTrainerId String? // who the student asked for; only an admin assigns
+  preferredTrainer   TrainerProfile? @relation("RequestedBookings", fields: [preferredTrainerId], references: [id], onDelete: SetNull)
+  bikeId             String?
+  bike               Bike?           @relation(fields: [bikeId], references: [id], onDelete: Restrict)
+  courseId           String
+  course             Course          @relation(fields: [courseId], references: [id], onDelete: Restrict)
+  areaId             String
+  area               Area            @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  startAt            DateTime        @db.Timestamptz(3)
+  endAt              DateTime        @db.Timestamptz(3)
+  price              Decimal         @db.Decimal(10, 2)
+  status             BookingStatus   @default(PENDING)
+  sessionsTotal      Int             @default(1)
+  sessionsDone       Int             @default(0)
+  contactPhone       String?
+  messagingConsent   Boolean         @default(false) // student agreed to WhatsApp/SMS updates
+  studentNote        String?
+  trainerFeedback    String?
+  progressScore      Int? // 0-100 set by trainer on completion
+  rejectionReason    String?
+  cancelReason       String?
+  cancelledById      String?
+  assignedAt         DateTime?
+  confirmedAt        DateTime?
+  completedAt        DateTime?
+  cancelledAt        DateTime?
+  reminderSentAt     DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
-  history     BookingStatusHistory[]
-  assignments BookingAssignment[]
-  sessions    SessionLog[]
-  messages    MessageDelivery[]
-  review      Review?
-  payment     Payment?
+  history       BookingStatusHistory[]
+  assignments   BookingAssignment[]
+  sessions      SessionLog[]
+  messages      MessageDelivery[]
+  review        Review?
+  payment       Payment?
+  conversations Conversation[]
   // startAt/endAt always hold the next session; finished ones move to SessionLog.
   // + exclusion constraints "booking_no_overlap" (per trainer) and
-  //   "booking_student_no_overlap" (per student) over active bookings, see migration SQL.
+  //   "booking_student_no_overlap" (per student), "booking_bike_no_overlap" (per bike) over active bookings, see migration SQL.
 
   @@index([trainerId, startAt])
   @@index([userId, startAt])
@@ -586,6 +698,8 @@ model Booking {
   @@index([createdAt])
   @@index([areaId])
   @@index([courseId])
+  @@index([bikeId, startAt])
+  @@index([preferredTrainerId])
 }
 
 model BookingStatusHistory {
@@ -635,6 +749,43 @@ model SessionLog {
 
   @@unique([bookingId, number])
   @@unique([bookingId, startAt])
+}
+
+// ───────────────────────── Student-trainer chat ─────────────────────────
+
+// One conversation per booking and trainer. A new trainer never sees the previous trainer's messages.
+model Conversation {
+  id            String         @id @default(cuid())
+  bookingId     String
+  booking       Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  studentId     String
+  student       User           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  trainerId     String
+  trainer       TrainerProfile @relation(fields: [trainerId], references: [id], onDelete: Cascade)
+  closedAt      DateTime? // closed by an admin: history stays readable, no new messages
+  lastMessageAt DateTime?
+  createdAt     DateTime       @default(now())
+
+  messages Message[]
+
+  @@unique([bookingId, trainerId])
+  @@index([studentId, lastMessageAt])
+  @@index([trainerId, lastMessageAt])
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String
+  sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  body           String
+  readAt         DateTime? // when the other person opened it
+  removedAt      DateTime? // hidden by a moderator
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+  @@index([conversationId, readAt])
 }
 
 // ───────────────────────── Reviews ─────────────────────────
@@ -774,6 +925,34 @@ model MessageDelivery {
   @@index([status, nextAttemptAt])
   @@index([bookingId])
   @@index([createdAt])
+}
+
+// Outbox and log for event emails. `key` names the event, so the same email is never queued twice.
+model EmailDelivery {
+  id            String      @id @default(cuid())
+  key           String      @unique
+  event         String
+  toEmail       String
+  subject       String
+  sealed        String? // encrypted content, cleared once sent
+  status        EmailStatus @default(PENDING)
+  attempts      Int         @default(0)
+  nextAttemptAt DateTime?   @default(now())
+  providerId    String?
+  lastError     String?
+  sentAt        DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([createdAt])
+}
+
+// Private files for hosts without a lasting disk (STORAGE_DRIVER=database). Only read through checked routes.
+model StoredFile {
+  key       String   @id
+  data      Bytes
+  createdAt DateTime @default(now())
 }
 
 model Announcement {

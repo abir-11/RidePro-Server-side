@@ -2,8 +2,9 @@ import { clientIp, handler, ok, parseJson } from "~/lib/api";
 import { audit } from "~/lib/audit";
 import { notFound } from "~/lib/errors";
 import { prisma } from "~/lib/prisma";
+import { editTrainer } from "~/services/accounts";
 import { requireUser } from "~/lib/session";
-import { trainerAdminSchema } from "~/lib/validations/misc";
+import { adminTrainerSchema, trainerAdminSchema } from "~/lib/validations/misc";
 import { notify } from "~/services/notifications";
 
 export const PATCH = handler<{ id: string }>(async (req, { params }) => {
@@ -19,5 +20,11 @@ export const PATCH = handler<{ id: string }>(async (req, { params }) => {
   if (input.licenseVerified !== undefined && input.licenseVerified !== t.licenseVerified) {
     await audit({ actorId: admin.id, action: "TRAINER_LICENSE_VERIFIED", targetType: "TrainerProfile", targetId: t.id, metadata: { verified: input.licenseVerified }, ipAddress: clientIp(req) });
   }
+  return ok({ updated: true });
+});
+
+export const PUT = handler<{ id: string }>(async (req, { params }) => {
+  const admin = await requireUser(["ADMIN"]);
+  await editTrainer(admin, params.id, await parseJson(req, adminTrainerSchema), clientIp(req));
   return ok({ updated: true });
 });

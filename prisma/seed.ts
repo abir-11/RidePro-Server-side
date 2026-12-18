@@ -50,6 +50,11 @@ async function main() {
   console.log("Resetting data…");
   // Order respects foreign keys.
   await prisma.$transaction([
+    prisma.emailDelivery.deleteMany(),
+    prisma.otpChallenge.deleteMany(),
+    prisma.refreshSession.deleteMany(),
+    prisma.message.deleteMany(),
+    prisma.conversation.deleteMany(),
     prisma.messageDelivery.deleteMany(),
     prisma.paymentSubmission.deleteMany(),
     prisma.transaction.deleteMany(),
@@ -74,6 +79,7 @@ async function main() {
     prisma.emailVerificationToken.deleteMany(),
     prisma.userProfile.deleteMany(),
     prisma.user.deleteMany(),
+    prisma.bike.deleteMany(),
     prisma.course.deleteMany(),
     prisma.courseCategory.deleteMany(),
     prisma.area.deleteMany(),
@@ -126,10 +132,19 @@ async function main() {
     course[c.title] = row.id;
   }
 
+  // ── Bikes ── (demo data; add photos in Admin → Bikes)
+  const bikeDefs: Omit<Prisma.BikeUncheckedCreateInput, "slug">[] = [
+    { categoryId: cats.bike.id, name: "City Trainer 125", brand: "RidePro Demo", model: "CT 125", year: 2024, engine: "125 cc", transmission: "5-speed manual", summary: "Light, low and forgiving. The bike most beginners start on.", description: "A light commuter bike with a low seat and a soft clutch. It is easy to hold up at walking pace, which makes it ideal for the first balance and clutch lessons.", features: ["Low seat height", "Soft clutch", "Crash guards", "Helmet included"], isFeatured: true, sortOrder: 1 },
+    { categoryId: cats.bike.id, name: "Road Trainer 150", brand: "RidePro Demo", model: "RT 150", year: 2023, engine: "150 cc", transmission: "5-speed manual", summary: "More power for riders who are ready for real traffic.", description: "A stable 150 cc bike for riders who already manage the basics and want to practise braking, cornering and riding in city traffic.", features: ["Front disc brake", "Single-channel ABS", "Crash guards", "Helmet included"], isFeatured: true, sortOrder: 2 },
+    { categoryId: cats.scooter.id, name: "Easy Scooter 110", brand: "RidePro Demo", model: "ES 110", year: 2024, engine: "110 cc", transmission: "Automatic", summary: "No gears and a flat floor. A calm start for daily commuting.", description: "A gearless scooter with combined braking. Good for learners who want to commute in the city without learning to change gears.", features: ["Automatic", "Combined braking", "Under-seat storage", "Helmet included"], isFeatured: true, sortOrder: 3 },
+    { categoryId: cats.cycle.id, name: "Learner Cycle", brand: "RidePro Demo", model: "LC 26", transmission: "Single speed", summary: "A sturdy cycle with an adjustable seat for all ages.", description: "A sturdy bicycle with an adjustable seat and reliable brakes. We use it for first balance lessons and for basic road practice.", features: ["Adjustable seat", "Two hand brakes", "Helmet included"], sortOrder: 4 },
+  ];
+  for (const b of bikeDefs) await prisma.bike.create({ data: { ...b, slug: slugify(b.name) } });
+
   // ── Users ──
   const adminHash = await bcrypt.hash(ADMIN_PASSWORD, 12);
   const demoHash = await bcrypt.hash(DEMO_PASSWORD, 12);
-  const admin = await prisma.user.create({ data: { name: "RidePro Admin", email: ADMIN_EMAIL, phone: "01700000000", passwordHash: adminHash, role: "ADMIN", emailVerified: new Date(), profile: { create: {} } } });
+  const admin = await prisma.user.create({ data: { name: "RidePro Admin", email: ADMIN_EMAIL, phone: "01700000000", passwordHash: adminHash, role: "ADMIN", canModerateMessages: true, emailVerified: new Date(), profile: { create: {} } } });
 
   const studentDefs = [
     { name: "Rahim Ahmed", email: "rahim@ridepro.test", phone: "01711000001", area: "Dhaka/Mirpur", gender: "MALE" },
@@ -143,7 +158,7 @@ async function main() {
   const students: Record<string, string> = {};
   for (const s of studentDefs) {
     const u = await prisma.user.create({
-      data: { name: s.name, email: s.email, phone: s.phone, passwordHash: demoHash, role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A(s.area), gender: s.gender as Gender, address: `${s.area.split("/")[1]}, ${s.area.split("/")[0]}` } } },
+      data: { name: s.name, email: s.email, phone: s.phone, role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A(s.area), gender: s.gender as Gender, address: `${s.area.split("/")[1]}, ${s.area.split("/")[0]}` } } },
     });
     students[s.email] = u.id;
   }
@@ -298,7 +313,7 @@ async function main() {
   }
 
   // ── Pending trainer applications from students ──
-  const applicant = await prisma.user.create({ data: { name: "Imran Kabir", email: "imran@ridepro.test", phone: "01911000001", passwordHash: demoHash, role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A("Dhaka/Badda") } } } });
+  const applicant = await prisma.user.create({ data: { name: "Imran Kabir", email: "imran@ridepro.test", phone: "01911000001", role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A("Dhaka/Badda") } } } });
   const badda = await prisma.area.findUniqueOrThrow({ where: { id: A("Dhaka/Badda") }, include: { district: true } });
   const pendingApp = await prisma.trainerApplication.create({
     data: {
@@ -313,7 +328,7 @@ async function main() {
     const s = storeAsset(file, "documents");
     await prisma.trainerDocument.create({ data: { applicationId: pendingApp.id, type, storageKey: s.key, originalName: `${type.toLowerCase()}${path.extname(file)}`, mimeType: mime, sizeBytes: s.size, sha256: s.sha256 } });
   }
-  const applicant2 = await prisma.user.create({ data: { name: "Lamia Sarker", email: "lamia@ridepro.test", phone: "01911000002", passwordHash: demoHash, role: "USER", emailVerified: new Date(), profile: { create: {} } } });
+  const applicant2 = await prisma.user.create({ data: { name: "Lamia Sarker", email: "lamia@ridepro.test", phone: "01911000002", role: "USER", emailVerified: new Date(), profile: { create: {} } } });
   const app2 = await prisma.trainerApplication.create({
     data: {
       userId: applicant2.id, status: "RESUBMISSION_REQUIRED", fullName: "Lamia Sarker", email: "lamia@ridepro.test", phone: "01911000002", dateOfBirth: dateOnly("1993-02-11"), gender: "FEMALE",
@@ -355,9 +370,8 @@ async function main() {
 
   console.log("Seed complete.");
   console.log(`  Admin:    ${ADMIN_EMAIL} / (SEED_ADMIN_PASSWORD)`);
-  console.log(`  Student:  rahim@ridepro.test / (SEED_DEMO_PASSWORD)`);
+  console.log(`  Students: sign in with Google only, so demo students show data but cannot be opened`);
   console.log(`  Trainer:  tanvir@ridepro.test / (SEED_DEMO_PASSWORD)`);
-  console.log(`  Applicant: imran@ridepro.test / (SEED_DEMO_PASSWORD)`);
 }
 
 main()

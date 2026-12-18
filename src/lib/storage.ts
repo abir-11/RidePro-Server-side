@@ -3,10 +3,11 @@ import { mkdir, readFile, unlink, writeFile } from "fs/promises";
 import path from "path";
 import { env } from "./env";
 import { badRequest } from "./errors";
+import { prisma } from "./prisma";
 
 /**
- * Private file storage on the local disk, outside /public. Files are only ever
- * read back through access-controlled route handlers. The storage key is an
+ * Private file storage: the local disk, outside /public, or PostgreSQL (STORAGE_DRIVER=database).
+ * Files are only ever read back through access-controlled route handlers. The storage key is an
  * opaque random path; the original filename is kept only as metadata.
  */
 
@@ -18,7 +19,6 @@ const RULES: Record<FileKind, { mimes: Record<string, string[]> }> = {
     mimes: {
       "image/jpeg": [".jpg", ".jpeg"],
       "image/png": [".png"],
-      "image/webp": [".webp"],
       "application/pdf": [".pdf"],
     },
   },
@@ -67,33 +67,45 @@ function resolveKey(key: string) {
   return full;
 }
 
-export async function saveFile(folder: "documents" | "avatars" | "payment-assets" | "course-images", file: ValidatedFile) {
-  const key = `${folder}/${randomUUID()}${file.ext === ".jpeg" ? ".jpg" : file.ext}`;
+export type Folder = "documents" | "avatars" | "payment-assets" | "course-images" | "bike-images";
+
+async function put(key: string, data: Buffer) {
   const full = resolveKey(key);
+  if (env.storageDriver === "database") {
+    await prisma.storedFile.create({ data: { key, data: new Uint8Array(data) } });
+    return;
+  }
   await mkdir(path.dirname(full), { recursive: true });
-  await writeFile(full, file.buffer, { mode: 0o600 });
+  await writeFile(full, data, { mode: 0o600 });
+}
+
+export async function saveFile(folder: Folder, file: ValidatedFile) {
+  const key = `${folder}/${randomUUID()}${file.ext === ".jpeg" ? ".jpg" : file.ext}`;
+  await put(key, file.buffer);
   return key;
 }
 
-export async function readStoredFile(key: string) {
-  return readFile(resolveKey(key));
+export async function readStoredFile(key: string): Promise<Buffer> {
+  const full = resolveKey(key);
+  if (env.storageDriver !== "database") return readFile(full);
+  const row = await prisma.storedFile.findUnique({ where: { key } });
+  if (!row) throw new Error("Stored file not found.");
+  return Buffer.from(row.data);
 }
 
 export async function deleteStoredFile(key: string) {
   try {
-    await unlink(resolveKey(key));
+    const full = resolveKey(key);
+    if (env.storageDriver === "database") await prisma.storedFile.deleteMany({ where: { key } });
+    else await unlink(full);
   } catch {
     /* already gone */
   }
 }
 
 export async function copyStoredFile(key: string, folder: "avatars") {
-  const buf = await readStoredFile(key);
-  const ext = path.extname(key);
-  const newKey = `${folder}/${randomUUID()}${ext}`;
-  const full = resolveKey(newKey);
-  await mkdir(path.dirname(full), { recursive: true });
-  await writeFile(full, buf, { mode: 0o600 });
+  const newKey = `${folder}/${randomUUID()}${path.extname(key)}`;
+  await put(newKey, await readStoredFile(key));
   return newKey;
 }
 

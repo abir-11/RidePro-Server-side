@@ -7,7 +7,7 @@ import { resetDb, makeUser } from "./helpers";
 // End-to-end over real HTTP: the Express adapter, cookies, CSRF origin check and session revocation.
 let server: Server;
 let base = "";
-const ORIGIN = "http://localhost:3000";
+const ORIGIN = "https://rideprod-client-side.vercel.app";
 
 beforeAll(async () => {
   await resetDb();
@@ -17,62 +17,70 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-const cookieOf = (res: Response) => (res.headers.getSetCookie().find((c) => c.startsWith("dm_session=")) ?? "").split(";")[0]!;
+const cookieOf = (res: Response) => (res.headers.getSetCookie().find((c) => c.startsWith("rp_access=")) ?? "").split(";")[0]!;
 
 async function login(email: string, password: string, origin = ORIGIN) {
-  return fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ email, password, remember: false }) });
+  return fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ email, password }) });
 }
 
 describe("HTTP auth", () => {
   it("logs in with an HTTP-only cookie and never returns the password hash", async () => {
-    const u = await makeUser("USER", { password: "Passw0rd!" });
+    const u = await makeUser("TRAINER", { password: "Passw0rd!" });
     const res = await login(u.email, "Passw0rd!");
     expect(res.status).toBe(200);
-    const raw = res.headers.getSetCookie().find((c) => c.startsWith("dm_session="))!;
+    const raw = res.headers.getSetCookie().find((c) => c.startsWith("rp_access="))!;
     expect(raw).toMatch(/HttpOnly/i);
     expect(raw).toMatch(/SameSite=Lax/i);
     const body = await res.text();
     expect(body).not.toMatch(/passwordHash|\$2[aby]\$/);
 
     const s = await fetch(`${base}/api/auth/session`, { headers: { cookie: cookieOf(res) } }).then((r) => r.json());
-    expect(s.data.user).toMatchObject({ id: u.id, role: "USER" });
+    expect(s.data.user).toMatchObject({ id: u.id, role: "TRAINER" });
   });
 
   it("rejects a wrong password with 401 and no cookie", async () => {
-    const u = await makeUser("USER", { password: "Passw0rd!" });
+    const u = await makeUser("TRAINER", { password: "Passw0rd!" });
     const res = await login(u.email, "Wrong-pass1");
     expect(res.status).toBe(401);
     expect(cookieOf(res)).toBe("");
   });
 
-  it("blocks state-changing requests from another origin (CSRF)", async () => {
+  it("refuses password sign-in for students, who use Google", async () => {
     const u = await makeUser("USER", { password: "Passw0rd!" });
+    const res = await login(u.email, "Passw0rd!");
+    expect(res.status).toBe(403);
+    expect(cookieOf(res)).toBe("");
+    expect((await login(u.email, "Wrong-pass1")).status).toBe(401); // says nothing about the account
+  });
+
+  it("blocks state-changing requests from another origin (CSRF)", async () => {
+    const u = await makeUser("TRAINER", { password: "Passw0rd!" });
     const res = await login(u.email, "Passw0rd!", "https://evil.example");
     expect(res.status).toBe(403);
   });
 
   it("ignores a forged cookie and a client-supplied role", async () => {
-    const res = await fetch(`${base}/api/views/admin-users`, { headers: { cookie: "dm_session=forged.token.value", "x-role": "ADMIN" } });
+    const res = await fetch(`${base}/api/views/admin-users`, { headers: { cookie: "rp_access=forged.token.value", "x-role": "ADMIN" } });
     expect(res.status).toBe(401);
   });
 
-  it("keeps students out of admin data even when signed in", async () => {
-    const u = await makeUser("USER", { password: "Passw0rd!" });
+  it("keeps trainers out of admin data even when signed in", async () => {
+    const u = await makeUser("TRAINER", { password: "Passw0rd!" });
     const c = cookieOf(await login(u.email, "Passw0rd!"));
     const res = await fetch(`${base}/api/views/admin-users`, { headers: { cookie: c } });
     expect(res.status).toBe(403);
   });
 
   it("logout clears the cookie", async () => {
-    const u = await makeUser("USER", { password: "Passw0rd!" });
+    const u = await makeUser("TRAINER", { password: "Passw0rd!" });
     const c = cookieOf(await login(u.email, "Passw0rd!"));
     const out = await fetch(`${base}/api/auth/logout`, { method: "POST", headers: { cookie: c, origin: ORIGIN } });
     expect(out.status).toBe(200);
-    expect(out.headers.getSetCookie().join(";")).toMatch(/dm_session=;.*Max-Age=0/i);
+    expect(out.headers.getSetCookie().join(";")).toMatch(/rp_access=;.*Max-Age=0/i);
   });
 
   it("a password change signs out older sessions but keeps the current one", async () => {
-    const u = await makeUser("USER", { password: "Passw0rd!" });
+    const u = await makeUser("TRAINER", { password: "Passw0rd!" });
     const oldCookie = cookieOf(await login(u.email, "Passw0rd!"));
     await new Promise((r) => setTimeout(r, 5));
     const current = cookieOf(await login(u.email, "Passw0rd!"));

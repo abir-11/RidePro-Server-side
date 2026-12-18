@@ -27,7 +27,7 @@ const cardSelect = {
   isAcceptingBookings: true,
   user: { select: { id: true, name: true, avatarKey: true } },
   locations: { orderBy: { id: "asc" }, select: { area: { select: { id: true, name: true, district: { select: { name: true } } } } } },
-  courses: { orderBy: { id: "asc" }, where: { isActive: true, course: { status: "ACTIVE", deletedAt: null } }, select: { course: { select: { id: true, title: true, slug: true } } } },
+  courses: { orderBy: { course: { createdAt: "asc" } }, where: { isActive: true, course: { status: "ACTIVE", deletedAt: null } }, select: { course: { select: { id: true, title: true, slug: true } } } },
 } satisfies Prisma.TrainerProfileSelect;
 
 export type TrainerCard = ReturnType<typeof toCard>;

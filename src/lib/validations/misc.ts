@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { bdPhone, dateString, email, id, requiredText, text } from "./common";
+import { LICENSE_CATEGORIES, SPECIALIZATIONS } from "./trainer";
 
 export const reviewSchema = z.object({
   bookingId: id,
@@ -66,6 +67,44 @@ export const categorySchema = z.object({
   status: z.enum(["ACTIVE", "ARCHIVED"]).default("ACTIVE"),
   sortOrder: z.number().int().min(0).max(1000).default(0),
 });
+
+export const bikeSchema = z.object({
+  categoryId: id,
+  name: requiredText(2, 80, "Name"),
+  brand: requiredText(2, 60, "Brand"),
+  model: requiredText(1, 60, "Model"),
+  year: z.number().int().min(1990).max(2100).nullable().optional(),
+  engine: text(40).optional(),
+  transmission: text(40).optional(),
+  summary: requiredText(10, 300, "Summary"),
+  description: requiredText(20, 5000, "Description"),
+  features: z.array(z.string().trim().min(2).max(80)).max(12),
+  status: z.enum(["AVAILABLE", "MAINTENANCE", "ARCHIVED"]).default("AVAILABLE"),
+  isFeatured: z.boolean().default(false),
+  sortOrder: z.number().int().min(0).max(1000).default(0),
+});
+
+export const adminUserSchema = z.object({ name: requiredText(2, 80, "Name"), email, phone: z.union([bdPhone, z.literal("")]).optional() });
+
+export const adminTrainerSchema = z.object({
+  name: requiredText(2, 80, "Name"),
+  email,
+  phone: bdPhone,
+  headline: requiredText(5, 120, "Headline"),
+  bio: requiredText(50, 2000, "Biography"),
+  gender: z.enum(["MALE", "FEMALE", "OTHER"]).nullable().optional(),
+  drivingYears: z.number().int().min(0).max(60),
+  teachingYears: z.number().int().min(0).max(60),
+  licenseNumber: z.string().trim().min(5).max(40).regex(/^[A-Za-z0-9\-/ ]+$/, "Use letters, numbers, - and / only"),
+  licenseCategory: z.enum(LICENSE_CATEGORIES),
+  licenseVerified: z.boolean(),
+  specializations: z.array(z.enum(SPECIALIZATIONS)).min(1, "Choose at least one").max(8),
+  areaIds: z.array(id).min(1, "Choose at least one area").max(20),
+  courseIds: z.array(id).min(1, "Choose at least one course").max(50),
+  workingDays: z.array(z.number().int().min(0).max(6)).max(7).default([]),
+});
+
+export const chatMessageSchema = z.object({ body: z.string().trim().min(1, "Write a message").max(2000, "Keep messages under 2000 characters") });
 
 export const locationSchema = z.discriminatedUnion("level", [
   z.object({ level: z.literal("division"), name: requiredText(2, 60, "Name") }),

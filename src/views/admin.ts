@@ -8,7 +8,12 @@ import { adminBookingQuery } from "~/lib/validations/misc";
 import { adminOverview, adminReports } from "~/services/analytics";
 import { adminBookingWhere, getAssignmentView, listBookings } from "~/services/bookings";
 import { adminGetApplication } from "~/services/applications";
-import { getMessagingSettings, getPaymentSettings, getSettings } from "~/services/settings";
+import { getTrainerForEdit } from "~/services/accounts";
+import { adminListBikes } from "~/services/bikes";
+import { adminListConversations } from "~/services/chat";
+import { getContent } from "~/services/content";
+import { getLocationTree } from "~/services/public";
+import { DOCUMENT_TYPES, getApplicationSettings, getMessagingSettings, getPaymentSettings, getSettings } from "~/services/settings";
 import { whatsappDeepLink } from "~/services/messaging";
 import { smsConfigured, smsGateway, whatsappConfigured } from "~/services/messaging/providers";
 import { courseImageUrl } from "~/services/public";
@@ -24,21 +29,21 @@ export const adminHome = () => adminOverview();
 
 export async function adminUsers(_me: SessionUser, q: Q) {
   const PAGE = 20, page = pageOf(q);
-  const where: Prisma.UserWhereInput = { deletedAt: null };
+  const where: Prisma.UserWhereInput = { deletedAt: q.status === "DELETED" ? { not: null } : null };
   const s = search(q);
   if (s) where.OR = [{ name: { contains: s, mode: "insensitive" } }, { email: { contains: s, mode: "insensitive" } }, { phone: { contains: s } }];
   if (q.role === "USER" || q.role === "TRAINER" || q.role === "ADMIN") where.role = q.role;
   if (q.status === "ACTIVE" || q.status === "SUSPENDED") where.status = q.status;
   const [users, total] = await Promise.all([
-    prisma.user.findMany({ where, select: { ...safeUserSelect, lastLoginAt: true, _count: { select: { bookings: true } }, trainerProfile: { select: { slug: true } } }, orderBy: { createdAt: "desc" }, skip: (page - 1) * PAGE, take: PAGE }),
+    prisma.user.findMany({ where, select: { ...safeUserSelect, lastLoginAt: true, deletedAt: true, canModerateMessages: true, googleId: true, _count: { select: { bookings: true } }, trainerProfile: { select: { slug: true } } }, orderBy: { createdAt: "desc" }, skip: (page - 1) * PAGE, take: PAGE }),
     prisma.user.count({ where }),
   ]);
-  return { items: users.map(withAvatar), total, page, pageSize: PAGE };
+  return { items: users.map(({ googleId, ...u }) => ({ ...withAvatar(u), hasGoogle: !!googleId })), total, page, pageSize: PAGE };
 }
 
 export async function adminTrainers(_me: SessionUser, q: Q) {
   const PAGE = 20, page = pageOf(q);
-  const where: Prisma.TrainerProfileWhereInput = {};
+  const where: Prisma.TrainerProfileWhereInput = { user: { deletedAt: q.status === "deleted" ? { not: null } : null } };
   const s = search(q);
   if (s) where.OR = [{ user: { name: { contains: s, mode: "insensitive" } } }, { user: { email: { contains: s, mode: "insensitive" } } }, { licenseNumber: { contains: s, mode: "insensitive" } }];
   if (q.status === "active") where.isSuspended = false;
@@ -49,7 +54,7 @@ export async function adminTrainers(_me: SessionUser, q: Q) {
       where,
       select: {
         id: true, slug: true, licenseNumber: true, licenseCategory: true, licenseVerified: true, ratingAvg: true, ratingCount: true, completedSessions: true, isSuspended: true, isAcceptingBookings: true,
-        user: { select: { id: true, name: true, email: true, phone: true, avatarKey: true } }, locations: { select: { area: { select: { name: true } } } }, _count: { select: { bookings: true, reviews: true } },
+        user: { select: { id: true, name: true, email: true, phone: true, avatarKey: true, deletedAt: true } }, locations: { select: { area: { select: { name: true } } } }, _count: { select: { bookings: true, reviews: true } },
       },
       orderBy: { createdAt: "desc" },
       skip: (page - 1) * PAGE,
@@ -82,14 +87,15 @@ export async function adminApplications(_me: SessionUser, q: Q) {
 }
 
 export async function adminApplication(_me: SessionUser, q: Q) {
-  return adminGetApplication(q.id ?? "");
+  const [app, checklist] = await Promise.all([adminGetApplication(q.id ?? ""), getApplicationSettings()]);
+  return { ...app, checklist };
 }
 
 export async function adminDocuments(_me: SessionUser, q: Q) {
   const PAGE = 18, page = pageOf(q);
   const status = (["PENDING", "VERIFIED", "REJECTED"] as const).includes(q.status as never) ? (q.status as DocumentStatus) : q.status === "ALL" ? undefined : "PENDING";
   const where: Prisma.TrainerDocumentWhereInput = { deletedAt: null, application: { status: { not: "DRAFT" } }, ...(status ? { status } : {}) };
-  if (q.type && ["NID", "DRIVING_LICENSE", "PROFILE_PHOTO", "EXPERIENCE_CERTIFICATE", "OTHER"].includes(q.type)) where.type = q.type as never;
+  if (q.type && (DOCUMENT_TYPES as readonly string[]).includes(q.type)) where.type = q.type as never;
   const [docs, total] = await Promise.all([
     prisma.trainerDocument.findMany({
       where,
@@ -141,7 +147,7 @@ export async function adminCourses() {
   return { courses: courses.map(({ imageKey, minPricePerSession: _min, maxPricePerSession: _max, ...c }) => ({ ...c, price: toNumber(c.price), imageUrl: courseImageUrl({ id: c.id, imageKey, updatedAt: c.updatedAt }) })), categories };
 }
 
-export const adminCategories = () => prisma.courseCategory.findMany({ orderBy: { sortOrder: "asc" }, include: { _count: { select: { courses: { where: { deletedAt: null } } } } } });
+export const adminCategories = () => prisma.courseCategory.findMany({ orderBy: { sortOrder: "asc" }, include: { _count: { select: { courses: { where: { deletedAt: null } }, bikes: { where: { deletedAt: null } } } } } });
 
 export async function adminLocations() {
   const divisions = await prisma.division.findMany({
@@ -223,11 +229,55 @@ export async function adminSms(_me: SessionUser, q: Q) {
 }
 
 export async function adminNotifications() {
-  const [announcements, messages] = await Promise.all([
-    prisma.announcement.findMany({ orderBy: { createdAt: "desc" }, take: 30, select: { id: true, title: true, body: true, audience: true, recipientCount: true, createdAt: true, author: { select: { name: true } } } }),
-    prisma.contactMessage.findMany({ orderBy: [{ handledAt: { sort: "asc", nulls: "first" } }, { createdAt: "desc" }], take: 50 }),
+  const announcements = await prisma.announcement.findMany({ orderBy: { createdAt: "desc" }, take: 30, select: { id: true, title: true, body: true, audience: true, recipientCount: true, createdAt: true, author: { select: { name: true } } } });
+  return { announcements };
+}
+
+export async function adminBikes(_me: SessionUser, q: Q) {
+  const status = (["AVAILABLE", "MAINTENANCE", "ARCHIVED"] as const).find((s) => s === q.status);
+  const [r, categories] = await Promise.all([
+    adminListBikes({ q: search(q), status, categoryId: q.category || undefined, deleted: q.status === "DELETED", page: pageOf(q), pageSize: 20 }),
+    prisma.courseCategory.findMany({ select: { id: true, name: true, status: true }, orderBy: { sortOrder: "asc" } }),
   ]);
-  return { announcements, messages };
+  return { ...r, categories };
+}
+
+/** Form data for adding (no id) or editing a trainer. */
+export async function adminTrainer(_me: SessionUser, q: Q) {
+  const [trainer, tree, courses] = await Promise.all([q.id ? getTrainerForEdit(q.id) : null, getLocationTree(), prisma.course.findMany({ where: { deletedAt: null, status: "ACTIVE" }, select: { id: true, title: true, category: { select: { name: true } } }, orderBy: { title: "asc" } })]);
+  return { trainer, areas: tree.flatMap((d) => d.districts.flatMap((x) => x.areas.map((a) => ({ id: a.id, name: a.name, district: x.name })))), courses: courses.map((c) => ({ id: c.id, title: c.title, category: c.category.name })) };
+}
+
+export async function adminContactMessages(_me: SessionUser, q: Q) {
+  const PAGE = 20, page = pageOf(q);
+  const where: Prisma.ContactMessageWhereInput = q.status === "handled" ? { handledAt: { not: null } } : q.status === "all" ? {} : { handledAt: null };
+  const s = search(q);
+  if (s) where.OR = (["name", "email", "subject", "message"] as const).map((k) => ({ [k]: { contains: s, mode: "insensitive" } }));
+  const [items, total, open] = await Promise.all([prisma.contactMessage.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * PAGE, take: PAGE }), prisma.contactMessage.count({ where }), prisma.contactMessage.count({ where: { handledAt: null } })]);
+  return { items, total, page, pageSize: PAGE, open };
+}
+
+export const adminConversations = (me: SessionUser, q: Q) => adminListConversations(me, { q: search(q), page: pageOf(q), pageSize: 20 });
+
+/** The email log. Addresses and results only, never the content. */
+export async function adminEmails(_me: SessionUser, q: Q) {
+  const PAGE = 25, page = pageOf(q);
+  const where: Prisma.EmailDeliveryWhereInput = {};
+  const status = (["PENDING", "SENDING", "SENT", "SKIPPED", "FAILED"] as const).find((s) => s === q.status);
+  if (status) where.status = status;
+  const s = search(q);
+  if (s) where.OR = [{ toEmail: { contains: s, mode: "insensitive" } }, { subject: { contains: s, mode: "insensitive" } }];
+  const [items, total, counts] = await Promise.all([
+    prisma.emailDelivery.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * PAGE, take: PAGE, select: { id: true, event: true, toEmail: true, subject: true, status: true, attempts: true, lastError: true, sentAt: true, createdAt: true } }),
+    prisma.emailDelivery.count({ where }),
+    prisma.emailDelivery.groupBy({ by: ["status"], _count: true }),
+  ]);
+  return { items, total, page, pageSize: PAGE, counts: Object.fromEntries(counts.map((c) => [c.status, c._count])) as Record<string, number>, ready: !!env.resendApiKey && env.emailDomainVerified };
+}
+
+export async function adminContent() {
+  const [content, checklist] = await Promise.all([getContent(), getApplicationSettings()]);
+  return { content, checklist };
 }
 
 export async function adminReportsView(_me: SessionUser, q: Q) {

@@ -1,5 +1,5 @@
 import type { ApplicationStatus, DocumentType, Prisma } from "@prisma/client";
-import { prisma } from "~/lib/prisma";
+import { prisma, type Tx } from "~/lib/prisma";
 import { badRequest, conflict, forbidden, notFound } from "~/lib/errors";
 import type { SessionUser } from "~/lib/session";
 import type { ApplicationInput } from "~/lib/validations/trainer";
@@ -7,13 +7,26 @@ import { dateOnly } from "~/lib/time";
 import { audit } from "~/lib/audit";
 import { slugify } from "~/lib/utils";
 import { copyStoredFile, deleteStoredFile, saveFile, type ValidatedFile } from "~/lib/storage";
-import { sendEmailSoon, simpleHtml } from "~/lib/email";
 import { env } from "~/lib/env";
+import { kickEmails, queueEventMail } from "./mailer";
 import { notify, notifyAdmins } from "./notifications";
+import { DOCUMENT_TYPES, getApplicationSettings } from "./settings";
+import { createActivationLink } from "./users";
 
 export const EDITABLE: ApplicationStatus[] = ["DRAFT", "RESUBMISSION_REQUIRED"];
 export const OPEN: ApplicationStatus[] = ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "RESUBMISSION_REQUIRED"];
-export const REQUIRED_DOCUMENTS: DocumentType[] = ["NID", "DRIVING_LICENSE", "PROFILE_PHOTO"];
+
+const docName = (t: DocumentType) => (t === "NID" ? "government ID" : t === "DRIVING_LICENSE" ? "driving licence" : t.replace(/_/g, " ").toLowerCase());
+
+/** Document types this application still needs: the admin's checklist plus anything asked for in a review. */
+async function missingDocuments(app: { requestedDocuments: DocumentType[]; reviewedAt: Date | null }, docs: { type: DocumentType; status: string; createdAt: Date }[], verifiedOnly = false) {
+  const { documents } = await getApplicationSettings();
+  const good = (d: { status: string }) => (verifiedOnly ? d.status === "VERIFIED" : d.status !== "REJECTED");
+  const required = DOCUMENT_TYPES.filter((t) => documents[t] === "REQUIRED" && !docs.some((d) => d.type === t && good(d)));
+  // A document an admin asked for must be newer than that request, unless it was already verified.
+  const asked = app.requestedDocuments.filter((t) => !docs.some((d) => d.type === t && good(d) && (d.status === "VERIFIED" || !app.reviewedAt || d.createdAt > app.reviewedAt)));
+  return [...new Set<DocumentType>([...required, ...asked])];
+}
 
 /** Fields an applicant may see about their own application (no internal admin notes). */
 export const applicantSelect = {
@@ -36,6 +49,9 @@ export const applicantSelect = {
   preferredAreaIds: true,
   workingDays: true,
   bio: true,
+  previousExperience: true,
+  qualifications: true,
+  requestedDocuments: true,
   decisionReason: true,
   submittedAt: true,
   reviewedAt: true,
@@ -70,10 +86,14 @@ export async function saveApplication(user: SessionUser, input: ApplicationInput
     const u = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, select: { emailVerified: true } });
     if (!u.emailVerified) throw forbidden("Please verify your email address before applying.");
   }
+  const { dateOfBirth: dobRule } = await getApplicationSettings();
+  if (dobRule === "REQUIRED" && !input.dateOfBirth) throw badRequest("Enter your date of birth.");
   await validateLocations(input);
   const data = {
     ...input,
-    dateOfBirth: dateOnly(input.dateOfBirth),
+    previousExperience: input.previousExperience || null,
+    qualifications: input.qualifications || null,
+    dateOfBirth: input.dateOfBirth && dobRule !== "HIDDEN" ? dateOnly(input.dateOfBirth) : null,
     workingDays: [...new Set(input.workingDays)].sort(),
     preferredAreaIds: [...new Set(input.preferredAreaIds)],
   };
@@ -82,10 +102,16 @@ export async function saveApplication(user: SessionUser, input: ApplicationInput
     if (!EDITABLE.includes(open.status)) throw conflict("Your application is being reviewed and cannot be edited right now.");
     return prisma.trainerApplication.update({ where: { id: open.id }, data, select: applicantSelect });
   }
-  return prisma.trainerApplication.create({
-    data: { ...data, userId: user.id, status: "DRAFT", events: { create: { toStatus: "DRAFT", actorId: user.id } } },
-    select: applicantSelect,
-  });
+  try {
+    return await prisma.trainerApplication.create({
+      data: { ...data, userId: user.id, status: "DRAFT", events: { create: { toStatus: "DRAFT", actorId: user.id } } },
+      select: applicantSelect,
+    });
+  } catch (e) {
+    // "trainer_application_one_open" stops two open applications, also when both are sent at once.
+    if ((e as { code?: string }).code === "P2002") throw conflict("You already have an open application.");
+    throw e;
+  }
 }
 
 async function ownEditable(user: SessionUser, applicationId: string) {
@@ -97,6 +123,8 @@ async function ownEditable(user: SessionUser, applicationId: string) {
 
 export async function addDocument(user: SessionUser, applicationId: string, type: DocumentType, file: ValidatedFile) {
   const app = await ownEditable(user, applicationId);
+  const { documents } = await getApplicationSettings();
+  if (documents[type] === "HIDDEN" && !app.requestedDocuments.includes(type)) throw badRequest("This document is not needed.");
   const count = await prisma.trainerDocument.count({ where: { applicationId: app.id, deletedAt: null } });
   if (count >= 12) throw badRequest("You can upload at most 12 documents.");
   if (type === "PROFILE_PHOTO" && !file.mime.startsWith("image/")) throw badRequest("Profile photo must be an image.");
@@ -126,9 +154,9 @@ export async function removeDocument(user: SessionUser, documentId: string) {
 
 export async function submitApplication(user: SessionUser, applicationId: string) {
   const app = await ownEditable(user, applicationId);
-  const docs = await prisma.trainerDocument.findMany({ where: { applicationId: app.id, deletedAt: null }, select: { type: true, status: true } });
-  const missing = REQUIRED_DOCUMENTS.filter((t) => !docs.some((d) => d.type === t && d.status !== "REJECTED"));
-  if (missing.length) throw badRequest(`Please upload: ${missing.map((m) => m.replace(/_/g, " ").toLowerCase()).join(", ")}.`, { missing });
+  const docs = await prisma.trainerDocument.findMany({ where: { applicationId: app.id, deletedAt: null }, select: { type: true, status: true, createdAt: true } });
+  const missing = await missingDocuments(app, docs);
+  if (missing.length) throw badRequest(`Please upload: ${missing.map(docName).join(", ")}.`, { missing });
 
   const updated = await prisma.$transaction(async (tx) => {
     const r = await tx.trainerApplication.updateMany({ where: { id: app.id, status: app.status }, data: { status: "SUBMITTED", submittedAt: new Date() } });
@@ -139,8 +167,20 @@ export async function submitApplication(user: SessionUser, applicationId: string
       tx,
     );
     await notify({ userId: user.id, type: "APPLICATION_UPDATE", title: "Application submitted", body: "Thanks! Our team will review your documents within 2–3 working days.", link: "/become-a-trainer" }, tx);
-    return tx.trainerApplication.findUniqueOrThrow({ where: { id: app.id }, select: applicantSelect });
+    const saved = await tx.trainerApplication.findUniqueOrThrow({ where: { id: app.id }, select: applicantSelect });
+    await queueEventMail(
+      {
+        key: `application:${app.id}:submitted:${saved.submittedAt!.getTime()}`,
+        event: "application.submitted",
+        to: user.email,
+        subject: "We received your RidePro trainer application",
+        content: { title: "Application received", lines: [`Hi ${app.fullName},`, "Thanks for applying to teach with RidePro. Our team checks every document and usually answers within 2 to 3 working days."], cta: { label: "See application status", url: `${env.appUrl}/become-a-trainer` } },
+      },
+      tx,
+    );
+    return saved;
   });
+  await kickEmails();
   return updated;
 }
 
@@ -185,7 +225,7 @@ export async function adminAddNote(admin: SessionUser, id: string, note: string)
   await audit({ actorId: admin.id, action: "TRAINER_APPLICATION_NOTE", targetType: "TrainerApplication", targetId: id });
 }
 
-async function uniqueTrainerSlug(name: string) {
+export async function uniqueTrainerSlug(name: string) {
   const base = slugify(name) || "trainer";
   for (let i = 0; i < 50; i++) {
     const slug = i === 0 ? base : `${base}-${i + 1}`;
@@ -198,7 +238,7 @@ type Decision =
   | { decision: "UNDER_REVIEW"; note?: string }
   | { decision: "APPROVED"; note?: string; pricePerSession?: number }
   | { decision: "REJECTED"; reason: string }
-  | { decision: "RESUBMISSION_REQUIRED"; reason: string };
+  | { decision: "RESUBMISSION_REQUIRED"; reason: string; documents?: DocumentType[] };
 
 const ALLOWED_FROM: Record<Decision["decision"], ApplicationStatus[]> = {
   UNDER_REVIEW: ["SUBMITTED"],
@@ -214,8 +254,9 @@ export async function decideApplication(admin: SessionUser, id: string, d: Decis
   if (!ALLOWED_FROM[d.decision].includes(app.status)) throw conflict(`Cannot change an application from ${app.status} to ${d.decision}.`);
 
   if (d.decision === "APPROVED") {
-    const missing = REQUIRED_DOCUMENTS.filter((t) => !app.documents.some((doc) => doc.type === t && doc.status === "VERIFIED"));
-    if (missing.length) throw badRequest(`Verify these documents before approving: ${missing.join(", ")}.`);
+    const missing = await missingDocuments(app, app.documents, true);
+    if (missing.length) throw badRequest(`Verify these documents before approving: ${missing.map(docName).join(", ")}.`, { missing });
+    if (app.user.deletedAt || app.user.role === "ADMIN") throw conflict("This account cannot become a trainer.");
     if (app.user.status !== "ACTIVE") throw conflict("The applicant's account is suspended.");
   }
 
@@ -232,6 +273,7 @@ export async function decideApplication(admin: SessionUser, id: string, d: Decis
         reviewedAt: new Date(),
         reviewedById: admin.id,
         ...(d.decision === "REJECTED" || d.decision === "RESUBMISSION_REQUIRED" ? { decisionReason: d.reason } : {}),
+        ...(d.decision === "RESUBMISSION_REQUIRED" ? { requestedDocuments: [...new Set(d.documents ?? [])] } : {}),
       },
     });
     if (r.count === 0) throw conflict("Application changed meanwhile. Please refresh.");
@@ -265,7 +307,9 @@ export async function decideApplication(admin: SessionUser, id: string, d: Decis
           data: app.workingDays.map((dow) => ({ trainerId: profile.id, dayOfWeek: dow, startMinute: 9 * 60, endMinute: 17 * 60, slotMinutes: 60, breakStartMinute: 13 * 60, breakEndMinute: 14 * 60 })),
         });
       }
-      await tx.user.update({ where: { id: app.userId }, data: { role: "TRAINER", ...(avatarKey ? { avatarKey } : {}) } });
+      const phoneTaken = !app.user.phone && (await tx.user.count({ where: { phone: app.phone } }));
+      await tx.user.update({ where: { id: app.userId }, data: { role: "TRAINER", ...(avatarKey ? { avatarKey } : {}), ...(app.user.phone || phoneTaken ? {} : { phone: app.phone }) } });
+      await queueApprovalMail(tx, app.user, id);
     }
 
     const messages: Record<Decision["decision"], { title: string; body: string }> = {
@@ -278,15 +322,68 @@ export async function decideApplication(admin: SessionUser, id: string, d: Decis
     await notify({ userId: app.userId, type: "APPLICATION_UPDATE", title: m.title, body: m.body, link: d.decision === "APPROVED" ? "/dashboard/trainer" : "/become-a-trainer" }, tx);
     const action = ({ UNDER_REVIEW: "TRAINER_APPLICATION_UNDER_REVIEW", APPROVED: "TRAINER_APPLICATION_APPROVED", REJECTED: "TRAINER_APPLICATION_REJECTED", RESUBMISSION_REQUIRED: "TRAINER_APPLICATION_RESUBMISSION" } as const)[d.decision];
     await audit({ actorId: admin.id, action, targetType: "TrainerApplication", targetId: id, metadata: { applicant: app.userId, from: app.status, note: note ?? null }, ipAddress: ip }, tx);
+    if (d.decision === "REJECTED" || d.decision === "RESUBMISSION_REQUIRED") {
+      const revise = d.decision === "RESUBMISSION_REQUIRED";
+      const wanted = revise ? (d.documents ?? []).map(docName).join(", ") : "";
+      await queueEventMail(
+        {
+          key: `application:${id}:${d.decision.toLowerCase()}:${app.submittedAt?.getTime() ?? 0}`,
+          event: revise ? "application.revision" : "application.rejected",
+          to: app.user.email,
+          subject: revise ? "Your RidePro trainer application needs a few changes" : "About your RidePro trainer application",
+          content: {
+            title: revise ? "Please update your application" : "Your application was not approved",
+            lines: [`Hi ${app.fullName},`, revise ? "We looked at your application and need a few changes before we can approve it." : "Thank you for your interest in teaching with RidePro. We cannot approve your application this time."],
+            facts: [[revise ? "What to change" : "Reason", d.reason], ...(wanted ? ([["Documents to upload", wanted]] as [string, string][]) : [])],
+            cta: { label: revise ? "Update your application" : "View application", url: `${env.appUrl}/become-a-trainer` },
+          },
+        },
+        tx,
+      );
+    }
   });
 
-  const m = { UNDER_REVIEW: "is now under review", APPROVED: "has been approved", REJECTED: "was not approved", RESUBMISSION_REQUIRED: "needs a few changes" }[d.decision];
-  await sendEmailSoon({
-    to: app.email,
-    subject: `Your RidePro trainer application ${m}`,
-    text: `Hi ${app.fullName},\n\nYour trainer application ${m}.${note ? `\n\nNote: ${note}` : ""}\n\nView it at ${env.appUrl}/become-a-trainer`,
-    html: simpleHtml(`Your application ${m}`, [`Hi ${app.fullName},`, `Your trainer application ${m}.`, ...(note ? [`Note: ${note}`] : [])], { label: "View application", url: `${env.appUrl}/become-a-trainer` }),
+  await kickEmails();
+}
+
+/** Congratulates a new trainer and gives them a one-time link to choose their own password. */
+export async function queueApprovalMail(tx: Tx, user: { id: string; name: string; email: string; passwordHash: string | null }, stamp: string) {
+  const link = user.passwordHash ? null : await createActivationLink(user.id, tx);
+  await queueEventMail(
+    {
+      key: `application:${stamp}:approved${link ? `:${link.id}` : ""}`,
+      event: "application.approved",
+      to: user.email,
+      subject: "Congratulations, you are a RidePro trainer",
+      secret: !!link,
+      content: {
+        title: "Congratulations, you are approved!",
+        lines: [
+          `Hi ${user.name},`,
+          "Your trainer application is approved and your account is now a trainer account. Welcome to the team.",
+          link ? `Use the button below to choose your own password. The link works once and expires in ${link.days} days. You can also keep signing in with Google.` : "Sign in with your email and password, or with Google.",
+          "Next, set your courses, training areas and weekly hours so we can assign students to you.",
+        ],
+        facts: [["Registered email", user.email], ["Trainer dashboard", `${env.appUrl}/dashboard/trainer`]],
+        cta: link ? { label: "Activate your account", url: link.url } : { label: "Open your dashboard", url: `${env.appUrl}/dashboard/trainer` },
+        footnote: "RidePro never sends passwords by email and will never ask for yours.",
+      },
+    },
+    tx,
+  );
+}
+
+/** Sends a trainer a new activation link, for example when the first one expired. */
+export async function resendActivation(admin: SessionUser, trainerId: string) {
+  const t = await prisma.trainerProfile.findUnique({ where: { id: trainerId }, select: { user: { select: { id: true, name: true, email: true, passwordHash: true, role: true, status: true, deletedAt: true } } } });
+  if (!t || t.user.role !== "TRAINER" || t.user.deletedAt) throw notFound("Trainer not found.");
+  if (t.user.status !== "ACTIVE") throw conflict("This account is suspended.");
+  if (t.user.passwordHash) throw conflict("This trainer already has a password.");
+  await prisma.$transaction(async (tx) => {
+    await queueApprovalMail(tx, t.user, trainerId);
+    await audit({ actorId: admin.id, action: "TRAINER_ACTIVATION_SENT", targetType: "TrainerProfile", targetId: trainerId }, tx);
   });
+  await kickEmails();
 }
 
 export async function reviewDocument(admin: SessionUser, documentId: string, status: "VERIFIED" | "REJECTED", note?: string) {

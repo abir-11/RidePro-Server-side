@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { DocumentType, Prisma } from "@prisma/client";
 import { prisma, type Tx } from "~/lib/prisma";
 import { cached } from "~/lib/cache";
 import { env } from "~/lib/env";
@@ -51,21 +51,33 @@ export const DEFAULT_MESSAGING_SETTINGS: MessagingSettings = {
   adminAlertPhone: "",
 };
 
-async function read<T extends object>(key: string, defaults: T, db: Tx = prisma): Promise<T> {
+/** Which documents and details a trainer application asks for. Nothing marked HIDDEN is collected. */
+export const DOCUMENT_TYPES = ["NID", "DRIVING_LICENSE", "PROFILE_PHOTO", "CERTIFICATE", "TRAINING_QUALIFICATION", "EXPERIENCE_CERTIFICATE", "OTHER"] as const satisfies readonly DocumentType[];
+export type DocumentRule = "REQUIRED" | "OPTIONAL" | "HIDDEN";
+export type ApplicationSettings = { documents: Record<(typeof DOCUMENT_TYPES)[number], DocumentRule>; dateOfBirth: DocumentRule };
+
+export const DEFAULT_APPLICATION_SETTINGS: ApplicationSettings = {
+  documents: { NID: "REQUIRED", DRIVING_LICENSE: "REQUIRED", PROFILE_PHOTO: "REQUIRED", CERTIFICATE: "OPTIONAL", TRAINING_QUALIFICATION: "OPTIONAL", EXPERIENCE_CERTIFICATE: "OPTIONAL", OTHER: "OPTIONAL" },
+  dateOfBirth: "REQUIRED",
+};
+
+export async function readSetting<T extends object>(key: string, defaults: T, db: Tx = prisma): Promise<T> {
   const row = await db.platformSetting.findUnique({ where: { key } });
   return { ...defaults, ...((row?.value as Partial<T> | undefined) ?? {}) };
 }
 
-async function write(key: string, value: object, db: Tx = prisma) {
+export async function writeSetting(key: string, value: object, db: Tx = prisma) {
   const json = value as Prisma.InputJsonObject;
   await db.platformSetting.upsert({ where: { key }, create: { key, value: json }, update: { value: json } });
 }
 
-export const getSettings = () => read("platform", DEFAULT_SETTINGS);
-export const saveSettings = (s: PlatformSettings) => write("platform", s);
-export const getPaymentSettings = (db?: Tx) => read("payment", DEFAULT_PAYMENT_SETTINGS, db);
-export const savePaymentSettings = (s: PaymentSettings, db?: Tx) => write("payment", s, db);
-export const getMessagingSettings = (db?: Tx) => read("messaging", DEFAULT_MESSAGING_SETTINGS, db);
+export const getSettings = () => readSetting("platform", DEFAULT_SETTINGS);
+export const saveSettings = (s: PlatformSettings) => writeSetting("platform", s);
+export const getPaymentSettings = (db?: Tx) => readSetting("payment", DEFAULT_PAYMENT_SETTINGS, db);
+export const savePaymentSettings = (s: PaymentSettings, db?: Tx) => writeSetting("payment", s, db);
+export const getMessagingSettings = (db?: Tx) => readSetting("messaging", DEFAULT_MESSAGING_SETTINGS, db);
 /** For public pages. Anything that acts on a setting reads the database instead. */
 export const getWhatsappLink = () => cached("whatsapp-link", env.cacheTtl, ["PlatformSetting"], async () => (await getMessagingSettings()).whatsappLink);
-export const saveMessagingSettings = (s: MessagingSettings) => write("messaging", s);
+export const saveMessagingSettings = (s: MessagingSettings) => writeSetting("messaging", s);
+export const getApplicationSettings = (db?: Tx) => readSetting("application", DEFAULT_APPLICATION_SETTINGS, db);
+export const saveApplicationSettings = (s: ApplicationSettings) => writeSetting("application", s);

@@ -5,6 +5,8 @@ import { prisma } from "./lib/prisma";
 import { closeRedis, startRedis } from "./lib/redis";
 import { sendDueReminders } from "./services/bookings";
 import { dispatchMessages } from "./services/messaging";
+import { dispatchEmails } from "./services/mailer";
+import { purgeExpiredAuth } from "./lib/auth";
 
 const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || "127.0.0.1";
@@ -29,6 +31,10 @@ function every(minutes: number, name: string, job: () => Promise<unknown>) {
 }
 every(1, "messages", () => dispatchMessages());
 every(15, "reminders", () => sendDueReminders());
+
+// These two always run here: the rows live in PostgreSQL and are claimed before use.
+setInterval(() => void dispatchEmails().catch((e) => console.error("[emails]", (e as Error).message)), 60_000).unref();
+setInterval(() => void purgeExpiredAuth().catch((e) => console.error("[auth]", (e as Error).message)), 3600_000).unref();
 
 // Finish open requests and running jobs before exiting.
 let stopping = false;

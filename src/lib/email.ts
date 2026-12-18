@@ -3,19 +3,50 @@ import { Resend } from "resend";
 import { env } from "./env";
 import { queueEmail } from "./jobs";
 
-export type Mail = { to: string; subject: string; text: string; html?: string };
+/** `secret` marks mail with a sign-in code or activation link: its text is never written to a log. */
+export type Mail = { to: string; subject: string; text: string; html?: string; secret?: boolean };
 
-function escapeHtml(s: string) {
+export function escapeHtml(s: string) {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
-export function simpleHtml(title: string, lines: string[], cta?: { label: string; url: string }) {
-  return `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:auto;padding:24px;color:#15271d">
-  <h2 style="color:#123f2c">${escapeHtml(title)}</h2>
-  ${lines.map((l) => `<p style="line-height:1.6">${escapeHtml(l)}</p>`).join("")}
-  ${cta ? `<p><a href="${encodeURI(cta.url)}" style="background:#123f2c;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none;display:inline-block">${escapeHtml(cta.label)}</a></p>` : ""}
-  <p style="color:#68786e;font-size:12px">RidePro · Dhaka, Bangladesh</p></div>`;
+export type MailContent = {
+  title: string;
+  lines: string[];
+  /** Label and value pairs, for example the details of a booking. */
+  facts?: [string, string][];
+  code?: string;
+  cta?: { label: string; url: string };
+  footnote?: string;
+  support?: string;
+};
+
+/** The one branded layout for every RidePro email. Inline styles and tables, because email clients need them. */
+export function brandedHtml(c: MailContent) {
+  const font = "font-family:Inter,'Segoe UI',Arial,sans-serif";
+  const facts = c.facts?.length
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0;background:#f4f7f2;border-radius:14px">${c.facts.map(([k, v]) => `<tr><td style="${font};padding:10px 18px;font-size:13px;color:#68786e;width:38%;vertical-align:top">${escapeHtml(k)}</td><td style="${font};padding:10px 18px 10px 0;font-size:14px;font-weight:600;color:#123f2c">${escapeHtml(v)}</td></tr>`).join("")}</table>`
+    : "";
+  const code = c.code ? `<p style="${font};margin:24px 0;padding:18px 0;text-align:center;background:#f4f7f2;border-radius:14px;font-size:34px;font-weight:700;letter-spacing:10px;color:#123f2c">${escapeHtml(c.code)}</p>` : "";
+  const cta = c.cta ? `<p style="margin:26px 0 8px"><a href="${escapeHtml(encodeURI(c.cta.url))}" style="${font};background:#b4530f;color:#ffffff;padding:14px 26px;border-radius:999px;text-decoration:none;font-weight:600;font-size:15px;display:inline-block">${escapeHtml(c.cta.label)}</a></p>` : "";
+  return `<!doctype html><html lang="en"><body style="margin:0;padding:0;background:#eef2ec">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2ec;padding:28px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:20px;overflow:hidden">
+<tr><td style="${font};background:#123f2c;padding:22px 30px;font-size:22px;font-weight:700;color:#ffffff">Ride<span style="color:#f0a04b">Pro</span></td></tr>
+<tr><td style="${font};padding:30px;color:#15271d">
+<h1 style="${font};margin:0 0 14px;font-size:22px;color:#123f2c">${escapeHtml(c.title)}</h1>
+${c.lines.map((l) => `<p style="${font};margin:0 0 12px;font-size:15px;line-height:1.65">${escapeHtml(l)}</p>`).join("")}${code}${facts}${cta}
+${c.footnote ? `<p style="${font};margin:18px 0 0;font-size:13px;line-height:1.6;color:#68786e">${escapeHtml(c.footnote)}</p>` : ""}
+</td></tr>
+<tr><td style="${font};padding:18px 30px;background:#f4f7f2;font-size:12px;line-height:1.7;color:#68786e">${escapeHtml(c.support || `Need help? Write to us at ${env.appUrl}/contact`)}<br>RidePro, Dhaka, Bangladesh</td></tr>
+</table></td></tr></table></body></html>`;
 }
+
+export function brandedText(c: MailContent) {
+  return [c.title, "", ...c.lines, ...(c.code ? ["", c.code] : []), ...(c.facts?.length ? ["", ...c.facts.map(([k, v]) => `${k}: ${v}`)] : []), ...(c.cta ? ["", `${c.cta.label}: ${c.cta.url}`] : []), ...(c.footnote ? ["", c.footnote] : []), "", c.support || `Need help? ${env.appUrl}/contact`, "RidePro, Dhaka, Bangladesh"].join("\n");
+}
+
+export const simpleHtml = (title: string, lines: string[], cta?: { label: string; url: string }) => brandedHtml({ title, lines, cta });
 
 export type EmailResult =
   /** The provider accepted the message. This does not mean it was delivered. */
@@ -47,7 +78,7 @@ export async function sendEmail(mail: Mail, idempotencyKey?: string): Promise<Em
   if (reason) {
     // Bodies contain sign-in and reset links, so they are never logged in production.
     if (process.env.NODE_ENV === "production") console.warn(`[email] not sent: ${reason}`);
-    else if (process.env.NODE_ENV !== "test") console.info(`[email:dev] not sent (${reason}) to=${mail.to} subject="${mail.subject}"\n${mail.text}`);
+    else if (process.env.NODE_ENV !== "test") console.info(`[email:dev] not sent (${reason}) to=${mail.to} subject="${mail.subject}"\n${mail.secret ? "[content hidden]" : mail.text}`);
     return { status: "skipped", reason };
   }
   const fail = (code: string, message: string): EmailResult => {
@@ -73,8 +104,10 @@ export async function sendEmailSoon(mail: Mail) {
 
 const TEMPORARY = ["rate_limit_exceeded", "application_error", "internal_server_error", "concurrent_idempotent_requests", "unexpected_error"];
 
+export const isTemporaryEmailError = (code: string) => TEMPORARY.includes(code);
+
 /** Queue worker for sendEmailSoon(). Retries temporary problems only; the key stops a retry from sending twice. */
 export async function deliverQueuedEmail(mail: Mail, jobId: string) {
   const r = await sendEmail(mail, jobId);
-  if (r.status === "failed") throw TEMPORARY.includes(r.code) ? new Error(r.code) : new UnrecoverableError(r.code);
+  if (r.status === "failed") throw isTemporaryEmailError(r.code) ? new Error(r.code) : new UnrecoverableError(r.code);
 }

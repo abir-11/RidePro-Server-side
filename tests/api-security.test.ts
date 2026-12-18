@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { createSessionToken } from "~/lib/auth";
+import { startSession } from "~/lib/auth";
 import { prisma } from "~/lib/prisma";
 import type { SessionUser } from "~/lib/session";
 import { makeTrainer, makeUser, makeWorld, resetDb } from "./helpers";
@@ -7,9 +7,9 @@ import { makeTrainer, makeUser, makeWorld, resetDb } from "./helpers";
 // Route handlers derive identity from the signed session cookie; tests sign in as `current`.
 let current: SessionUser | null = null;
 
-const origin = "http://localhost:3000";
+const origin = "https://rideprod-client-side.vercel.app";
 async function req(method: string, url: string, body?: unknown, headers: Record<string, string> = {}) {
-  const cookie = current ? `dm_session=${(await createSessionToken(current.id, false)).token}` : "";
+  const cookie = current ? `rp_access=${(await startSession(current.id)).access}` : "";
   return new Request(`${origin}${url}`, {
     method,
     headers: { host: "localhost:4000", origin, "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers },
@@ -51,6 +51,22 @@ describe("authentication & role checks on APIs", () => {
     expect(res.status).toBe(403);
     const noOrigin = new Request(`${origin}/api/users/me`, { method: "PATCH", headers: { host: "localhost:4000" }, body: "{}" });
     expect((await PATCH(noOrigin, ctx({}))).status).toBe(403);
+  });
+
+  it("lets only admins take an announcement back, from everybody's notifications", async () => {
+    const { DELETE } = await import("~/routes/admin/announcements/[id]/route");
+    const admin = await makeUser("ADMIN"), student = await makeUser();
+    const a = await prisma.announcement.create({ data: { title: "Holiday", body: "We are closed on Friday.", audience: "ALL", recipientCount: 1, authorId: admin.id } });
+    await prisma.notification.createMany({ data: [a.title, "Another one"].map((title) => ({ userId: student.id, type: "ANNOUNCEMENT" as const, title, body: a.body })) });
+    const call = async () => (await DELETE(await req("DELETE", `/api/admin/announcements/${a.id}`), ctx({ id: a.id }))).status;
+    current = student;
+    expect(await call()).toBe(403);
+    expect(await prisma.announcement.count()).toBe(1);
+    current = admin;
+    expect(await call()).toBe(200);
+    expect(await prisma.announcement.count()).toBe(0);
+    expect((await prisma.notification.findMany()).map((n) => n.title)).toEqual(["Another one"]);
+    expect(await call()).toBe(404);
   });
 
   it("users cannot change their own role through the profile API", async () => {

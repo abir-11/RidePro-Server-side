@@ -91,6 +91,4 @@ export function parseQuery<S extends ZodTypeAny>(req: Request, schema: S): z.out
   return schema.parse(obj);
 }
 
-export function clientIp(req: Request) {
-  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "unknown";
-}
+export { clientIp } from "./client-ip";

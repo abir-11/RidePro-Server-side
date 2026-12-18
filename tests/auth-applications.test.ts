@@ -1,26 +1,20 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "~/lib/prisma";
 import { verifyPassword } from "~/lib/password";
-import { changePassword, registerUser, requestPasswordReset, resetPassword, sendVerificationEmail, verifyEmail } from "~/services/users";
+import { changePassword, requestPasswordReset, resetPassword, sendVerificationEmail, verifyEmail } from "~/services/users";
 import { addDocument, decideApplication, reviewDocument, saveApplication, submitApplication, authorizeDocumentAccess } from "~/services/applications";
 import { validateUpload } from "~/lib/storage";
 import { makeUser, makeWorld, resetDb } from "./helpers";
 
 beforeEach(resetDb);
 
-describe("registration & login credentials", () => {
-  it("registers a USER with a bcrypt hash and never returns it", async () => {
-    const u = await registerUser({ name: "Rina", email: "rina@test.dev", phone: "01712345678", password: "Strong123" });
-    expect(u).not.toHaveProperty("passwordHash");
-    expect(u.role).toBe("USER");
-    const row = await prisma.user.findUniqueOrThrow({ where: { id: u.id } });
-    expect(row.passwordHash).not.toBe("Strong123");
-    expect(await verifyPassword("Strong123", row.passwordHash)).toBe(true);
-  });
-  it("rejects duplicate emails (case-insensitive) and phones", async () => {
-    await registerUser({ name: "A", email: "dup@test.dev", phone: "01712345678", password: "Strong123" });
-    await expect(registerUser({ name: "B", email: "DUP@test.dev", phone: "01812345678", password: "Strong123" })).rejects.toThrow(/already exists/);
-    await expect(registerUser({ name: "C", email: "other@test.dev", phone: "01712345678", password: "Strong123" })).rejects.toThrow(/phone/);
+describe("registration", () => {
+  it("no longer accepts an email and password", async () => {
+    const { POST } = await import("~/routes/auth/register/route");
+    const origin = process.env.FRONTEND_ORIGIN!;
+    const res = await POST(new Request(`${origin}/api/auth/register`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ name: "Rina", email: "rina@test.dev", phone: "01712345678", password: "Strong123", confirmPassword: "Strong123", role: "ADMIN" }) }), { params: Promise.resolve({}) });
+    expect(res.status).toBe(403);
+    expect(await prisma.user.count()).toBe(0);
   });
 });
 
@@ -36,24 +30,24 @@ describe("email verification", () => {
 
 describe("password reset", () => {
   it("stores only a token hash, resets the password and expires the token after use", async () => {
-    const u = await makeUser("USER", { password: "OldPass123" });
+    const u = await makeUser("TRAINER", { password: "OldPass123" });
     const token = (await requestPasswordReset(u.email))!;
     const stored = await prisma.passwordResetToken.findFirstOrThrow({ where: { userId: u.id } });
     expect(stored.tokenHash).not.toBe(token);
     await resetPassword(token, "NewPass456");
     const row = await prisma.user.findUniqueOrThrow({ where: { id: u.id } });
-    expect(await verifyPassword("NewPass456", row.passwordHash)).toBe(true);
+    expect(await verifyPassword("NewPass456", row.passwordHash!)).toBe(true);
     await expect(resetPassword(token, "Another789")).rejects.toThrow(/invalid or has expired/);
   });
   it("rejects expired tokens and is silent for unknown emails", async () => {
-    const u = await makeUser();
+    const u = await makeUser("TRAINER");
     const token = (await requestPasswordReset(u.email))!;
     await prisma.passwordResetToken.updateMany({ where: { userId: u.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
     await expect(resetPassword(token, "NewPass456")).rejects.toThrow(/expired/);
     expect(await requestPasswordReset("nobody@test.dev")).toBeNull();
   });
   it("requires the current password to change it", async () => {
-    const u = await makeUser("USER", { password: "OldPass123" });
+    const u = await makeUser("TRAINER", { password: "OldPass123" });
     await expect(changePassword(u.id, "wrong", "NewPass456")).rejects.toThrow(/incorrect/);
     await changePassword(u.id, "OldPass123", "NewPass456");
   });

@@ -6,6 +6,8 @@ import { studentOverview, studentProgress } from "~/services/analytics";
 import { getPaymentForStudent, publicPaymentInfo } from "~/services/payments";
 import { toNumber } from "~/lib/utils";
 import { badRequest } from "~/lib/errors";
+import { listMyApplications } from "~/services/applications";
+import { getApplicationSettings } from "~/services/settings";
 import type { Q } from "./public";
 
 export const userOverview = (me: SessionUser) => studentOverview(me.id);
@@ -63,12 +65,18 @@ export async function account(me: SessionUser) {
     prisma.user.findUniqueOrThrow({
       where: { id: me.id },
       select: {
-        id: true, name: true, email: true, phone: true, avatarKey: true, emailVerified: true,
+        id: true, name: true, email: true, phone: true, role: true, avatarKey: true, emailVerified: true, googleId: true, passwordHash: true, createdAt: true, lastLoginAt: true,
         profile: { select: { address: true, bio: true, dateOfBirth: true, gender: true, emailNotifications: true, preferredArea: { select: { id: true, districtId: true, district: { select: { divisionId: true } } } } } },
       },
     }),
     getLocationTree(),
   ]);
-  const { avatarKey, ...rest } = u;
-  return { user: { ...rest, hasAvatar: !!avatarKey }, tree };
+  const { avatarKey, googleId, passwordHash, ...rest } = u;
+  return { user: { ...rest, hasAvatar: !!avatarKey, hasGoogle: !!googleId, hasPassword: !!passwordHash }, tree };
+}
+
+/** The user dashboard's application card: the latest application and what is asked for. */
+export async function userApplication(me: SessionUser) {
+  const [apps, checklist] = await Promise.all([listMyApplications(me.id), getApplicationSettings()]);
+  return { apps, checklist };
 }

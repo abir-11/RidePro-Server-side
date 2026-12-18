@@ -1,6 +1,7 @@
 import express, { type Request as ExReq, type Response as ExRes } from "express";
 import { routes } from "./routes.gen";
 import { fail } from "./lib/api";
+import { checkHealth, VERSION } from "./lib/health";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 type RouteFn = (req: Request, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
@@ -43,8 +44,22 @@ export function createApp() {
   // Raw body: each handler parses and validates its own JSON or multipart body.
   app.use("/api", express.raw({ type: () => true, limit: "12mb" }));
 
+  const info = (_req: ExReq, res: ExRes) => {
+    res.json({ success: true, message: "RidePro API is running", version: VERSION });
+  };
+  app.get("/", info);
+  app.get("/api", info);
+
+  // Liveness only: answers without touching the database.
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Readiness: checks PostgreSQL and Redis. 503 when the database is unreachable.
+  app.get("/api/health", async (_req, res) => {
+    const health = await checkHealth();
+    res.setHeader("Cache-Control", "no-store");
+    res.status(health.success ? 200 : 503).json(health);
   });
 
   for (const { path, mod } of routes) {

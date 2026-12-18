@@ -8,7 +8,7 @@ function required(name: string): string {
 export const env = {
   /** Public URL of the frontend website, used in email links. */
   get appUrl() {
-    return process.env.APP_URL || "http://localhost:3000";
+    return process.env.APP_URL || "https://rideprod-client-side.vercel.app";
   },
   /** Secret for signing session tokens (HS256). At least 32 characters. */
   get sessionSecret() {
@@ -18,11 +18,27 @@ export const env = {
   },
   /** Origins allowed to make state-changing requests (the frontend). Comma separated. */
   get allowedOrigins() {
-    return (process.env.FRONTEND_ORIGIN || "http://localhost:3000").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
+    return (process.env.FRONTEND_ORIGIN || "https://rideprod-client-side.vercel.app").split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
   },
-  /** Send session cookies with the Secure flag (set true when the site is served over HTTPS). */
+  /** Cookies get the Secure flag in production unless it is switched off on purpose, and always on Vercel. */
   get cookieSecure() {
-    return process.env.COOKIE_SECURE === "true";
+    if (process.env.VERCEL) return true;
+    return process.env.COOKIE_SECURE === "true" || (process.env.NODE_ENV === "production" && process.env.COOKIE_SECURE !== "false");
+  },
+  /** Only needed when the website and the API share cookies across subdomains. Empty keeps cookies on one host. */
+  get cookieDomain() {
+    return (process.env.COOKIE_DOMAIN || "").trim();
+  },
+  /** Shared with the website so its forwarded visitor address can be trusted. */
+  get proxySecret() {
+    return process.env.PROXY_SECRET || "";
+  },
+  /** Google sign-in (OAuth 2.0 web client). The secret stays on this server. */
+  get google() {
+    const base = { clientId: (process.env.GOOGLE_CLIENT_ID || "").trim(), clientSecret: (process.env.GOOGLE_CLIENT_SECRET || "").trim(), authUrl: "https://accounts.google.com/o/oauth2/v2/auth", tokenUrl: "https://oauth2.googleapis.com/token", jwksUrl: "https://www.googleapis.com/oauth2/v3/certs", issuers: ["https://accounts.google.com", "accounts.google.com"] };
+    // Automated tests run against a stand-in for Google. Ignored everywhere else.
+    const fake = process.env.NODE_ENV === "test" ? process.env.GOOGLE_TEST_PROVIDER : undefined;
+    return fake ? { ...base, authUrl: `${fake}/auth`, tokenUrl: `${fake}/token`, jwksUrl: `${fake}/certs`, issuers: [fake] } : base;
   },
   get requireEmailVerification() {
     return (process.env.REQUIRE_EMAIL_VERIFICATION ?? "true") !== "false";
@@ -71,6 +87,15 @@ export const env = {
   /** Bangladesh SMS gateway. Server-side only. */
   get sms() {
     return { provider: (process.env.SMS_PROVIDER || "").toLowerCase(), apiKey: process.env.SMS_API_KEY || "", senderId: process.env.SMS_SENDER_ID || "" };
+  },
+  /** Serverless hosts freeze once a response is sent, so follow-up work has to finish first. */
+  get serverless() {
+    return !!process.env.VERCEL;
+  },
+  /** "database" keeps private files in PostgreSQL, for hosts without a lasting disk such as Vercel. */
+  get storageDriver(): "local" | "database" {
+    const v = process.env.STORAGE_DRIVER;
+    return v === "database" || v === "local" ? v : process.env.VERCEL ? "database" : "local";
   },
   get storageDir() {
     return process.env.STORAGE_DIR || "./storage";

@@ -17,6 +17,14 @@ export const SPECIALIZATIONS = [
   "Defensive Driving",
 ] as const;
 
+export const documentTypeSchema = z.enum(["NID", "DRIVING_LICENSE", "PROFILE_PHOTO", "CERTIFICATE", "TRAINING_QUALIFICATION", "EXPERIENCE_CERTIFICATE", "OTHER"]);
+const documentRule = z.enum(["REQUIRED", "OPTIONAL", "HIDDEN"]);
+/** The admin's checklist. A licence is always needed because only licence-verified trainers can be assigned. */
+export const applicationSettingsSchema = z.object({
+  documents: z.object({ NID: documentRule, DRIVING_LICENSE: z.literal("REQUIRED"), PROFILE_PHOTO: documentRule, CERTIFICATE: documentRule, TRAINING_QUALIFICATION: documentRule, EXPERIENCE_CERTIFICATE: documentRule, OTHER: z.enum(["OPTIONAL", "HIDDEN"]) }),
+  dateOfBirth: documentRule,
+});
+
 export const applicationSchema = z.object({
   fullName: requiredText(2, 80, "Full name"),
   email,
@@ -24,7 +32,7 @@ export const applicationSchema = z.object({
   dateOfBirth: dateString.refine((d) => {
     const age = (Date.now() - Date.parse(d)) / (365.25 * 24 * 3600 * 1000);
     return age >= 21 && age <= 80;
-  }, "Trainers must be at least 21 years old"),
+  }, "Trainers must be at least 21 years old").nullish(),
   gender: z.enum(["MALE", "FEMALE", "OTHER"]),
   address: requiredText(5, 300, "Address"),
   divisionId: id,
@@ -38,6 +46,8 @@ export const applicationSchema = z.object({
   preferredAreaIds: z.array(id).min(1, "Choose at least one training location").max(10),
   workingDays: z.array(z.number().int().min(0).max(6)).min(1, "Choose at least one day").max(7),
   bio: requiredText(50, 1500, "Biography"),
+  previousExperience: text(1500).optional(),
+  qualifications: text(1000).optional(),
 });
 export type ApplicationInput = z.infer<typeof applicationSchema>;
 
@@ -45,7 +55,7 @@ export const applicationDecisionSchema = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("UNDER_REVIEW"), note: text(1000).optional() }),
   z.object({ decision: z.literal("APPROVED"), note: text(1000).optional(), pricePerSession: z.number().min(100).max(50000).optional() }),
   z.object({ decision: z.literal("REJECTED"), reason: z.string().trim().min(5).max(1000) }),
-  z.object({ decision: z.literal("RESUBMISSION_REQUIRED"), reason: z.string().trim().min(5).max(1000) }),
+  z.object({ decision: z.literal("RESUBMISSION_REQUIRED"), reason: z.string().trim().min(5).max(1000), documents: z.array(documentTypeSchema).max(7).optional() }),
 ]);
 
 export const adminNoteSchema = z.object({ note: z.string().trim().min(1).max(2000) });

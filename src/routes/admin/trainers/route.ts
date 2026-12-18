@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
-import { handler, ok, parseQuery } from "~/lib/api";
+import { clientIp, created, handler, ok, parseJson, parseQuery } from "~/lib/api";
+import { adminTrainerSchema } from "~/lib/validations/misc";
+import { createTrainer } from "~/services/accounts";
 import { prisma } from "~/lib/prisma";
 import { requireUser } from "~/lib/session";
 
@@ -30,4 +32,10 @@ export const GET = handler(async (req) => {
     prisma.trainerProfile.count({ where }),
   ]);
   return ok(items, { total, page: f.page, pageSize: f.pageSize });
+});
+
+/** Adds a trainer without an application and emails them an activation link. */
+export const POST = handler(async (req) => {
+  const admin = await requireUser(["ADMIN"]);
+  return created(await createTrainer(admin, await parseJson(req, adminTrainerSchema), clientIp(req)));
 });

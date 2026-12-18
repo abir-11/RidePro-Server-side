@@ -17,6 +17,7 @@ import { redis } from "./redis";
 const MODELS = [
   "User", "Division", "District", "Area", "CourseCategory", "Course", "TrainerProfile", "TrainerLocation", "TrainerCourse",
   "Availability", "AvailabilitySlot", "TrainerApplication", "Booking", "Review", "Payment", "AuditLog", "PlatformSetting",
+  "RefreshSession", "Bike",
 ] as const;
 export type Model = (typeof MODELS)[number];
 

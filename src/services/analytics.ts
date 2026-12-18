@@ -16,18 +16,18 @@ function monthKeys(n: number) {
 // Dashboard summaries stay cached for at most 30 seconds, and any change to a listed model drops them.
 // The booking and payment screens themselves always read the database.
 
-export const adminOverview = () => cached("admin-overview", 30, ["User", "TrainerProfile", "TrainerApplication", "Booking", "Payment", "Course", "AuditLog"], loadAdminOverview);
+export const adminOverview = () => cached("admin-overview", 30, ["User", "TrainerProfile", "TrainerApplication", "Booking", "Payment", "Course", "Bike", "AuditLog"], loadAdminOverview);
 
 async function loadAdminOverview() {
   const months = monthKeys(6);
   const since = months[0]!.start;
   const monthStart = months[months.length - 1]!.start;
-  const [paymentsToVerify, users, trainers, verifiedTrainers, pendingApps, bookingsByStatus, revenueAgg, monthRevenueAgg, recentUsers, recentBookings, bookingRows, userRows, paymentRows, recentActivity] =
+  const [paymentsToVerify, users, trainers, verifiedTrainers, pendingApps, bookingsByStatus, revenueAgg, monthRevenueAgg, recentUsers, recentBookings, bookingRows, userRows, paymentRows, recentActivity, bikes, availableBikes, newContacts] =
     await Promise.all([
       prisma.payment.count({ where: { status: "PAYMENT_SUBMITTED" } }),
       prisma.user.count({ where: { role: "USER", deletedAt: null } }),
-      prisma.trainerProfile.count(),
-      prisma.trainerProfile.count({ where: { licenseVerified: true, isSuspended: false } }),
+      prisma.trainerProfile.count({ where: { user: { deletedAt: null } } }),
+      prisma.trainerProfile.count({ where: { licenseVerified: true, isSuspended: false, user: { deletedAt: null, status: "ACTIVE" } } }),
       prisma.trainerApplication.count({ where: { status: { in: ["SUBMITTED", "UNDER_REVIEW"] } } }),
       prisma.booking.groupBy({ by: ["status"], _count: true }),
       prisma.payment.aggregate({ where: { status: "VERIFIED" }, _sum: { amount: true, platformFee: true } }),
@@ -38,6 +38,9 @@ async function loadAdminOverview() {
       prisma.user.findMany({ where: { createdAt: { gte: since } }, select: { createdAt: true, role: true } }),
       prisma.payment.findMany({ where: { status: "VERIFIED", paidAt: { gte: since } }, select: { paidAt: true, amount: true } }),
       prisma.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 6, include: { actor: { select: { name: true } } } }),
+      prisma.bike.count({ where: { deletedAt: null } }),
+      prisma.bike.count({ where: { deletedAt: null, status: "AVAILABLE" } }),
+      prisma.contactMessage.count({ where: { handledAt: null } }),
     ]);
   const status = Object.fromEntries(bookingsByStatus.map((b) => [b.status, b._count])) as Record<string, number>;
   const totalBookings = Object.values(status).reduce((a, b) => a + b, 0);
@@ -55,6 +58,10 @@ async function loadAdminOverview() {
       verifiedTrainers,
       pendingApps,
       totalBookings,
+      bikes,
+      availableBikes,
+      newContacts,
+      confirmedBookings: status.CONFIRMED ?? 0,
       completedBookings: status.COMPLETED ?? 0,
       cancelledBookings: status.CANCELLED ?? 0,
       pendingBookings: status.PENDING ?? 0,
@@ -125,7 +132,7 @@ async function loadStudentOverview(userId: string) {
       where: { userId, status: { in: ACTIVE_STATUSES }, startAt: { gte: now } },
       orderBy: { startAt: "asc" },
       take: 5,
-      select: { id: true, code: true, status: true, startAt: true, sessionsDone: true, sessionsTotal: true, trainer: { select: { slug: true, user: { select: { name: true } } } }, course: { select: { title: true } }, area: { select: { name: true } } },
+      select: { id: true, code: true, status: true, startAt: true, sessionsDone: true, sessionsTotal: true, trainer: { select: { slug: true, user: { select: { name: true } } } }, course: { select: { title: true } }, area: { select: { name: true } }, bike: { select: { name: true } } },
     }),
     studentProgress(userId),
     prisma.booking.count({ where: { userId, status: "COMPLETED", review: null } }),

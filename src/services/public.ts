@@ -2,6 +2,8 @@ import { prisma } from "~/lib/prisma";
 import { cached } from "~/lib/cache";
 import { env } from "~/lib/env";
 import { toNumber } from "~/lib/utils";
+import { getPublicBikes } from "./bikes";
+import { getContent } from "./content";
 import { publicTrainerWhere, searchTrainers } from "./trainers";
 
 export const getLocationTree = () => cached("locations", env.cacheTtl, ["Division", "District", "Area"], loadLocationTree);
@@ -68,10 +70,10 @@ async function loadPlatformStats() {
 }
 
 export const getHomeData = () =>
-  cached("home", 120, ["CourseCategory", "Course", "Division", "District", "Area", "Booking", "Review", "TrainerProfile", "TrainerLocation", "TrainerCourse", "User"], loadHomeData);
+  cached("home", 120, ["CourseCategory", "Course", "Bike", "PlatformSetting", "Division", "District", "Area", "Booking", "Review", "TrainerProfile", "TrainerLocation", "TrainerCourse", "User"], loadHomeData);
 
 async function loadHomeData() {
-  const [stats, catalog, popular, reviews, divisions, locations] = await Promise.all([
+  const [stats, catalog, popular, reviews, divisions, locations, bikes, content] = await Promise.all([
     getPlatformStats(),
     getCourseCatalog(),
     searchTrainers({ sort: "rating", page: 1, pageSize: 6 }),
@@ -87,10 +89,12 @@ async function loadHomeData() {
       select: { id: true, name: true, districts: { select: { areas: { select: { _count: { select: { trainerLocations: { where: { trainer: publicTrainerWhere } } } } } } } } },
     }),
     getLocationTree(),
+    getPublicBikes(),
+    getContent(),
   ]);
   const divisionStats = divisions
     .map((d) => ({ id: d.id, name: d.name, trainers: d.districts.flatMap((x) => x.areas).reduce((s, a) => s + a._count.trainerLocations, 0), areas: d.districts.flatMap((x) => x.areas).length }))
     .sort((a, b) => b.trainers - a.trainers);
   const courses = catalog.flatMap((c) => c.courses.map((co) => ({ ...co, category: c.name, vehicleType: c.vehicleType }))).sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured) || a.sortOrder - b.sortOrder || a.price - b.price);
-  return { stats, catalog, courses, popular: popular.items, reviews, divisionStats, locations };
+  return { stats, catalog, courses, popular: popular.items, reviews, divisionStats, locations, bikes, content };
 }

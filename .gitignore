@@ -1,7 +1,14 @@
-node_modules
-dist
-.env
+
+
+
 storage/*
 !storage/.gitkeep
 coverage
 *.tsbuildinfo
+node_modules
+dist
+generated
+.env
+/generated/prisma
+.vercel
+.vercel

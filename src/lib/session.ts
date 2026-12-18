@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Role } from "@prisma/client";
 import { prisma } from "./prisma";
 import { cached } from "./cache";
-import { readCookie, readSessionToken, SESSION_COOKIE } from "./auth";
+import { ACCESS_COOKIE, readAccessToken, readCookie } from "./auth";
 import { forbidden, unauthorized } from "./errors";
 
 export type SessionUser = { id: string; name: string; email: string; role: Role };
@@ -17,12 +17,15 @@ export function withRequest<T>(req: Request, fn: () => Promise<T>) {
 }
 
 /**
- * The account behind a session. Cached for a few seconds at most: any change to a user drops it,
- * so suspensions, trainer approvals and password changes still apply to the very next request.
+ * The session and the account behind it. Cached for a few seconds at most: any change to a user or a
+ * session drops it, so sign-outs, suspensions and trainer approvals apply to the very next request.
  */
-const loadAccount = (id: string) =>
-  cached(`session:${id}`, 30, ["User"], () =>
-    prisma.user.findUnique({ where: { id }, select: { id: true, name: true, email: true, role: true, status: true, deletedAt: true, passwordChangedAt: true, avatarKey: true, emailVerified: true } }),
+const loadSession = (id: string) =>
+  cached(`session:${id}`, 30, ["User", "RefreshSession"], () =>
+    prisma.refreshSession.findUnique({
+      where: { id },
+      select: { userId: true, revokedAt: true, user: { select: { id: true, name: true, email: true, role: true, status: true, deletedAt: true, passwordChangedAt: true, avatarKey: true, emailVerified: true } } },
+    }),
   );
 
 /**
@@ -33,10 +36,11 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   const ctx = store.getStore();
   if (!ctx) return null;
   if (ctx.user !== undefined) return ctx.user;
-  const session = await readSessionToken(readCookie(ctx.req.headers.get("cookie"), SESSION_COOKIE));
+  const session = await readAccessToken(readCookie(ctx.req.headers.get("cookie"), ACCESS_COOKIE));
   let user: SessionUser | null = null;
   if (session) {
-    const u = await loadAccount(session.userId);
+    const row = await loadSession(session.sessionId);
+    const u = row && !row.revokedAt && row.userId === session.userId ? row.user : null;
     // Dates are ISO strings when the account comes from the cache.
     const revoked = !!u?.passwordChangedAt && session.issuedAtMs < new Date(u.passwordChangedAt).getTime();
     if (u && u.status === "ACTIVE" && !u.deletedAt && !revoked) {

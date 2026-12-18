@@ -13,6 +13,8 @@ import { ACTIVE_STATUSES, checkTrainersFor, getCourseSlots } from "./availabilit
 import { bookingInclude, presentBooking, type LoadedBooking as Loaded } from "./booking-view";
 import { kickMessages, queueBookingMessage } from "./messaging";
 import { getSettings } from "./settings";
+import { ensureConversation } from "./chat";
+import { kickEmails, queueBookingMail } from "./mailer";
 
 export { ACTIVE_STATUSES } from "./availability";
 export { bookingInclude, presentBooking } from "./booking-view";
@@ -21,7 +23,7 @@ export { bookingInclude, presentBooking } from "./booking-view";
  * Booking workflow. Every move goes through this table and a guarded update:
  *   student requests (PENDING) → admin assigns a trainer (TRAINER_ASSIGNED) → admin confirms (CONFIRMED)
  *   → the trainer logs each session → COMPLETED after the last one.
- * Students never choose or change a trainer, and trainers never assign themselves.
+ * Students may ask for a trainer, but only an admin assigns one. Trainers never assign themselves.
  */
 const NEXT: Record<BookingStatus, BookingStatus[]> = {
   PENDING: ["TRAINER_ASSIGNED", "REJECTED", "CANCELLED"],
@@ -39,6 +41,7 @@ const TRAINER_LINK = "/dashboard/trainer/bookings";
 function overlapConflict(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes("booking_student_no_overlap")) return conflict("There is already a session for this student at that time.");
+  if (msg.includes("booking_bike_no_overlap")) return conflict("This bike is already booked at that time. Please choose another time or bike.");
   if (msg.includes("booking_no_overlap") || msg.includes("23P01")) return conflict("This trainer was just booked for that time. Please choose another trainer.");
   return err;
 }
@@ -49,7 +52,7 @@ const lock = (tx: Tx, key: string) => tx.$executeRaw`SELECT pg_advisory_xact_loc
 
 export async function createBooking(
   student: SessionUser,
-  input: { courseId: string; areaId: string; date: string; startMinute: number; contactPhone?: string; messagingConsent?: boolean; note?: string },
+  input: { courseId: string; areaId: string; bikeId?: string; trainerId?: string; date: string; startMinute: number; contactPhone?: string; messagingConsent?: boolean; note?: string },
 ) {
   if (student.role !== "USER") throw forbidden("Only student accounts can book sessions.");
   const me = await prisma.user.findUniqueOrThrow({ where: { id: student.id }, select: { emailVerified: true, phone: true } });
@@ -57,13 +60,16 @@ export async function createBooking(
   const contactPhone = input.contactPhone || me.phone;
   if (!contactPhone) throw badRequest("Please add a phone number we can reach you on.");
 
-  const [course, area, settings] = await Promise.all([
-    prisma.course.findFirst({ where: { id: input.courseId, status: "ACTIVE", deletedAt: null }, select: { id: true, title: true, price: true, totalSessions: true } }),
+  const [course, area, settings, bike] = await Promise.all([
+    prisma.course.findFirst({ where: { id: input.courseId, status: "ACTIVE", deletedAt: null }, select: { id: true, title: true, price: true, totalSessions: true, categoryId: true } }),
     prisma.area.findFirst({ where: { id: input.areaId, isActive: true }, select: { id: true, name: true } }),
     getSettings(),
+    input.bikeId ? prisma.bike.findFirst({ where: { id: input.bikeId, deletedAt: null, status: "AVAILABLE" }, select: { id: true, categoryId: true } }) : null,
   ]);
   if (!course) throw badRequest("This course is not available right now.");
   if (!area) throw badRequest("This training location is not available right now.");
+  if (input.bikeId && !bike) throw badRequest("This bike is not available right now. Please choose another one.");
+  if (bike && bike.categoryId !== course.categoryId) throw badRequest("This bike is not used for the selected course.");
 
   try {
     const booking = await prisma.$transaction(
@@ -71,8 +77,9 @@ export async function createBooking(
         // Requests for one area are handled one at a time, so the last free place cannot go twice.
         await lock(tx, `area:${area.id}`);
         await lock(tx, `student:${student.id}`);
-        const slot = (await getCourseSlots(course.id, area.id, input.date, tx)).find((s) => s.startMinute === input.startMinute);
-        if (!slot) throw conflict("That time is not offered for this course and location.");
+        if (input.trainerId) await lock(tx, `requested:${input.trainerId}`);
+        const slot = (await getCourseSlots(course.id, area.id, input.date, tx, new Date(), { trainerId: input.trainerId, bikeId: bike?.id })).find((s) => s.startMinute === input.startMinute);
+        if (!slot) throw conflict(input.trainerId ? "This trainer does not offer that time for this course and location." : "That time is not offered for this course and location.");
         const startAt = dhakaToUtc(input.date, slot.startMinute);
         const endAt = dhakaToUtc(input.date, slot.endMinute);
         const own = await tx.booking.findFirst({ where: { userId: student.id, status: { in: ACTIVE_STATUSES }, startAt: { lt: endAt }, endAt: { gt: startAt } }, select: { id: true } });
@@ -88,6 +95,8 @@ export async function createBooking(
             userId: student.id,
             courseId: course.id,
             areaId: area.id,
+            bikeId: bike?.id ?? null,
+            preferredTrainerId: input.trainerId ?? null,
             startAt,
             endAt,
             price: amount,
@@ -102,14 +111,16 @@ export async function createBooking(
         });
         const when = formatDhaka(startAt);
         await notify({ userId: student.id, type: "BOOKING_SUBMITTED", title: "Booking request received", body: `We received your request for ${course.title} on ${when}. We will assign your trainer soon. Ref ${b.code}.`, link: STUDENT_LINK }, tx);
-        await notifyAdmins({ type: "BOOKING_REQUEST", title: "New booking request", body: `${student.name} requested ${course.title} in ${area.name} on ${when}. Ref ${b.code}.`, link: `/dashboard/admin/bookings/${b.id}` }, tx);
+        await notifyAdmins({ type: "BOOKING_REQUEST", title: "New booking request", body: `${student.name} requested ${course.title} in ${area.name} on ${when}.${b.preferredTrainer ? ` Asked for ${b.preferredTrainer.user.name}.` : ""} Ref ${b.code}.`, link: `/dashboard/admin/bookings/${b.id}` }, tx);
         await queueBookingMessage("booking_submitted", b, tx);
         await queueBookingMessage("admin_new_booking", b, tx);
+        await queueBookingMail("requested", b, tx);
         return b;
       },
       { timeout: 20_000, maxWait: 15_000 },
     );
     kickMessages();
+    await kickEmails();
     return presentBooking(booking, "USER");
   } catch (err) {
     throw overlapConflict(err);
@@ -156,14 +167,48 @@ async function transition(tx: Tx, b: Loaded, to: BookingStatus, actorId: string,
 export async function getAssignmentView(id: string) {
   const b = await loadForAction(id);
   const canAssign = ACTIVE_STATUSES.includes(b.status) && b.startAt > new Date();
-  const [trainers, assignments, history, messages, submissions] = await Promise.all([
+  const [trainers, assignments, history, messages, submissions, bikes] = await Promise.all([
     canAssign ? checkTrainersFor(b) : Promise.resolve([]),
     prisma.bookingAssignment.findMany({ where: { bookingId: id }, orderBy: { createdAt: "desc" }, include: { trainer: { select: { user: { select: { name: true } } } }, assignedBy: { select: { name: true } } } }),
     prisma.bookingStatusHistory.findMany({ where: { bookingId: id }, orderBy: { createdAt: "desc" }, include: { changedBy: { select: { name: true, role: true } } } }),
     prisma.messageDelivery.findMany({ where: { bookingId: id }, orderBy: { createdAt: "desc" } }),
     prisma.paymentSubmission.findMany({ where: { payment: { bookingId: id } }, orderBy: { createdAt: "desc" }, include: { reviewedBy: { select: { name: true } } } }),
+    ACTIVE_STATUSES.includes(b.status) ? bikesFor(b) : Promise.resolve([]),
   ]);
-  return { booking: presentBooking(b, "ADMIN"), canAssign, trainers, assignments, history, messages, submissions: submissions.map((s) => ({ ...s, amount: toNumber(s.amount) })) };
+  return { booking: presentBooking(b, "ADMIN"), canAssign, bikes, trainers: trainers.map((t) => ({ ...t, requested: t.id === b.preferredTrainerId })).sort((x, y) => Number(y.requested && y.available) - Number(x.requested && x.available)), assignments, history, messages, submissions: submissions.map((s) => ({ ...s, amount: toNumber(s.amount) })) };
+}
+
+/** Bikes of the course's category, with whether each one is free at the booking's time. */
+async function bikesFor(b: Loaded) {
+  const rows = await prisma.bike.findMany({
+    where: { deletedAt: null, status: { not: "ARCHIVED" }, category: { courses: { some: { id: b.courseId } } } },
+    orderBy: { name: "asc" },
+    select: { id: true, name: true, status: true, bookings: { where: { id: { not: b.id }, status: { in: ACTIVE_STATUSES }, startAt: { lt: b.endAt }, endAt: { gt: b.startAt } }, select: { code: true }, take: 1 } },
+  });
+  return rows.map((x) => ({ id: x.id, name: x.name, problem: x.status !== "AVAILABLE" ? "In maintenance" : x.bookings[0] ? `Booked (${x.bookings[0].code})` : null }));
+}
+
+/** Gives a booking another bike, or none. The exclusion constraint stops double bookings. */
+export async function changeBike(admin: SessionUser, id: string, bikeId: string | null) {
+  requireAdmin(admin);
+  try {
+    await prisma.$transaction(async (tx) => {
+      const b = await loadForAction(id, tx);
+      if (!ACTIVE_STATUSES.includes(b.status)) throw conflict(`The bike of a ${label(b.status)} booking cannot change.`);
+      if (b.bikeId === bikeId) throw conflict("This bike is already selected.");
+      const bike = bikeId ? await tx.bike.findFirst({ where: { id: bikeId, deletedAt: null, status: "AVAILABLE", category: { courses: { some: { id: b.courseId } } } }, select: { name: true } }) : null;
+      if (bikeId && !bike) throw conflict("This bike is not available for the course.");
+      const r = await tx.booking.updateMany({ where: { id, status: b.status, bikeId: b.bikeId }, data: { bikeId } });
+      if (!r.count) throw conflict("This booking was changed by someone else. Please refresh.");
+      const people = [{ userId: b.userId, link: STUDENT_LINK }, ...(b.trainer ? [{ userId: b.trainer.userId, link: TRAINER_LINK }] : [])];
+      await notify(people.map((p) => ({ ...p, type: "SCHEDULE_CHANGE" as const, title: "Training bike changed", body: `${b.code} now uses ${bike?.name ?? "no RidePro bike"}.` })), tx);
+      await queueBookingMail("bike_changed", await loadForAction(id, tx), tx, { stamp: String(Date.now()) });
+      await audit({ actorId: admin.id, action: "BOOKING_BIKE_CHANGED", targetType: "Booking", targetId: id, metadata: { code: b.code, from: b.bike?.name ?? null, to: bike?.name ?? null } }, tx);
+    });
+  } catch (err) {
+    throw overlapConflict(err);
+  }
+  await kickEmails();
 }
 
 /** Assigns or changes the trainer. `confirm` also confirms the booking in the same transaction. */
@@ -197,7 +242,9 @@ export async function assignTrainer(admin: SessionUser, id: string, input: { tra
 
         const when = formatDhaka(b.startAt);
         if (previous) await notify({ userId: previous.userId, type: "SCHEDULE_CHANGE", title: "Booking reassigned", body: `${b.code} (${b.course.title}, ${when}) was given to another trainer.`, link: TRAINER_LINK }, tx);
+        if (previous) await queueBookingMail("unassigned", b, tx, { stamp: String(now.getTime()), only: "trainer" });
         const updated = await loadForAction(id, tx);
+        await ensureConversation(tx, updated, t.id);
         if (input.confirm && updated.status === "TRAINER_ASSIGNED") {
           await confirmInTx(tx, admin, updated);
           return;
@@ -211,6 +258,7 @@ export async function assignTrainer(admin: SessionUser, id: string, input: { tra
           tx,
         );
         await queueBookingMessage("trainer_assigned", updated, tx);
+        await queueBookingMail("assigned", updated, tx, { stamp: String(now.getTime()) });
       },
       { timeout: 20_000, maxWait: 15_000 },
     );
@@ -218,6 +266,7 @@ export async function assignTrainer(admin: SessionUser, id: string, input: { tra
     throw overlapConflict(err);
   }
   kickMessages();
+  await kickEmails();
 }
 
 /** Takes the trainer off a booking that is not confirmed yet, so it waits for a new assignment. */
@@ -238,9 +287,11 @@ export async function unassignTrainer(admin: SessionUser, id: string, note?: str
         ],
         tx,
       );
+      await queueBookingMail("unassigned", b, tx, { stamp: String(Date.now()) });
     },
     { timeout: 20_000, maxWait: 15_000 },
   );
+  await kickEmails();
 }
 
 async function confirmInTx(tx: Tx, admin: SessionUser, b: Loaded) {
@@ -249,7 +300,9 @@ async function confirmInTx(tx: Tx, admin: SessionUser, b: Loaded) {
   // The trainer may have been suspended or blocked the time since being assigned.
   const [t] = await checkTrainersFor(b, tx, b.trainer.id);
   if (!t || t.problem) throw conflict(`${b.trainer.user.name} can no longer take this booking. ${t?.problem ?? "The trainer is not active"}. Choose another trainer.`);
+  if (b.bike && b.bike.status !== "AVAILABLE") throw conflict(`${b.bike.name} is out of service. Choose another bike for this booking first.`);
   await transition(tx, b, "CONFIRMED", admin.id, { confirmedAt: new Date() });
+  await ensureConversation(tx, b, b.trainer.id);
   await audit({ actorId: admin.id, action: "BOOKING_CONFIRMED", targetType: "Booking", targetId: b.id, metadata: { code: b.code, trainer: b.trainer.user.name } }, tx);
   const when = formatDhaka(b.startAt);
   await notify(
@@ -260,6 +313,7 @@ async function confirmInTx(tx: Tx, admin: SessionUser, b: Loaded) {
     tx,
   );
   await queueBookingMessage("booking_confirmed", b, tx);
+  await queueBookingMail("confirmed", b, tx);
 }
 
 export async function confirmBooking(admin: SessionUser, id: string) {
@@ -273,6 +327,7 @@ export async function confirmBooking(admin: SessionUser, id: string) {
     { timeout: 20_000, maxWait: 15_000 },
   );
   kickMessages();
+  await kickEmails();
 }
 
 /** Drops the unpaid payment of a booking that will not happen. Anything the student already sent stays on record. */
@@ -297,11 +352,13 @@ export async function rejectBooking(admin: SessionUser, id: string, reason: stri
       await notify({ userId: b.userId, type: "BOOKING_REJECTED", title: "Booking request declined", body: `We could not accept your ${b.course.title} request for ${when}. Reason: ${reason}`, link: "/dashboard/user/history" }, tx);
       if (b.trainer) await notify({ userId: b.trainer.userId, type: "BOOKING_REJECTED", title: "Booking declined", body: `${b.code} (${b.course.title}, ${when}) will not go ahead.`, link: TRAINER_LINK }, tx);
       await queueBookingMessage("booking_rejected", b, tx, reason);
+      await queueBookingMail("rejected", b, tx, { reason });
       await audit({ actorId: admin.id, action: "BOOKING_REJECTED", targetType: "Booking", targetId: id, metadata: { code: b.code, reason } }, tx);
     },
     { timeout: 20_000, maxWait: 15_000 },
   );
   kickMessages();
+  await kickEmails();
 }
 
 // ───────────────────────── Cancel ─────────────────────────
@@ -328,18 +385,20 @@ export async function cancelBooking(actor: SessionUser, id: string, reason: stri
       else await notifyAdmins({ type: "BOOKING_CANCELLED", title: "Booking cancelled by student", body: `${b.user.name} cancelled ${b.code} (${b.course.title}, ${when}).`, link: `/dashboard/admin/bookings/${b.id}` }, tx);
       if (b.trainer) await notify({ userId: b.trainer.userId, type: "BOOKING_CANCELLED", title: "Booking cancelled", body: `${b.user.name}'s ${b.course.title} session on ${when} was cancelled.`, link: TRAINER_LINK }, tx);
       await queueBookingMessage("booking_cancelled", b, tx, reason);
+      await queueBookingMail("cancelled", b, tx, { reason });
       if (actor.role === "ADMIN") await audit({ actorId: actor.id, action: "BOOKING_INTERVENTION", targetType: "Booking", targetId: b.id, metadata: { action: "cancel", reason } }, tx);
     },
     { timeout: 20_000, maxWait: 15_000 },
   );
   kickMessages();
+  await kickEmails();
 }
 
 // ───────────────────────── Sessions of a confirmed course ─────────────────────────
 
 /** Logs the current session. The booking completes with its last session. */
 export async function completeSession(actor: SessionUser, id: string, input: { feedback?: string; progressScore?: number }, now = new Date()) {
-  return prisma.$transaction(
+  const done = await prisma.$transaction(
     async (tx) => {
       const b = await loadForAction(id, tx);
       assertCanView(actor, b);
@@ -364,10 +423,13 @@ export async function completeSession(actor: SessionUser, id: string, input: { f
         tx,
       );
       if (actor.role === "ADMIN") await audit({ actorId: actor.id, action: "BOOKING_INTERVENTION", targetType: "Booking", targetId: b.id, metadata: { action: "complete", session: number } }, tx);
+      if (last) await queueBookingMail("completed", b, tx);
       return { number, last };
     },
     { timeout: 20_000, maxWait: 15_000 },
   );
+  await kickEmails();
+  return done;
 }
 
 /** Moves the booking to its next session, or reschedules the current one. Trainer availability is checked again. */
@@ -395,12 +457,14 @@ export async function scheduleSession(actor: SessionUser, id: string, input: { d
         await notify({ userId: head.userId, type: "SCHEDULE_CHANGE", title: "Session scheduled", body: `Your next ${head.course.title} session is on ${when}.`, link: STUDENT_LINK }, tx);
         if (head.trainer && head.trainer.userId !== actor.id) await notify({ userId: head.trainer.userId, type: "SCHEDULE_CHANGE", title: "Session rescheduled", body: `${head.code} with ${head.user.name} is now on ${when}.`, link: TRAINER_LINK }, tx);
         if (actor.role === "ADMIN") await audit({ actorId: actor.id, action: "BOOKING_INTERVENTION", targetType: "Booking", targetId: id, metadata: { action: "reschedule", from: head.startAt.toISOString(), to: startAt.toISOString() } }, tx);
+        await queueBookingMail("rescheduled", await loadForAction(id, tx), tx, { stamp: String(Date.now()) });
       },
       { timeout: 20_000, maxWait: 15_000 },
     );
   } catch (err) {
     throw overlapConflict(err);
   }
+  await kickEmails();
 }
 
 // ───────────────────────── Lists and reminders ─────────────────────────
