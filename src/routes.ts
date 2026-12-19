@@ -1,0 +1,47 @@
+import { Router } from "express";
+import { adminRoutes } from "~/modules/admin/admin.route";
+import { analyticsRoutes } from "~/modules/analytics/analytics.route";
+import { applicationRoutes } from "~/modules/application/application.route";
+import { authRoutes } from "~/modules/auth/auth.route";
+import { availabilityRoutes } from "~/modules/availability/availability.route";
+import { bikeRoutes } from "~/modules/bike/bike.route";
+import { chatRoutes } from "~/modules/chat/chat.route";
+import { courseRoutes } from "~/modules/course/course.route";
+import { emailRoutes } from "~/modules/email/email.route";
+import { locationRoutes } from "~/modules/location/location.route";
+import { messagingRoutes } from "~/modules/messaging/messaging.route";
+import { notificationRoutes } from "~/modules/notification/notification.route";
+import { paymentRoutes } from "~/modules/payment/payment.route";
+import { reviewRoutes } from "~/modules/review/review.route";
+import { settingsRoutes } from "~/modules/settings/settings.route";
+import { siteRoutes } from "~/modules/site/site.route";
+import { systemRoutes } from "~/modules/system/system.route";
+import { trainRoutes } from "~/modules/train/train.route";
+import { trainerRoutes } from "~/modules/trainer/trainer.route";
+import { userRoutes } from "~/modules/user/user.route";
+import { viewRoutes } from "~/modules/view/view.route";
+
+/** Every module's endpoints, mounted under /api by app.ts. A new module only needs a line here. */
+export const apiRoutes = Router();
+
+apiRoutes.use(authRoutes);
+apiRoutes.use(userRoutes);
+apiRoutes.use(adminRoutes);
+apiRoutes.use(trainRoutes);
+apiRoutes.use(trainerRoutes);
+apiRoutes.use(applicationRoutes);
+apiRoutes.use(availabilityRoutes);
+apiRoutes.use(courseRoutes);
+apiRoutes.use(bikeRoutes);
+apiRoutes.use(locationRoutes);
+apiRoutes.use(siteRoutes);
+apiRoutes.use(paymentRoutes);
+apiRoutes.use(reviewRoutes);
+apiRoutes.use(chatRoutes);
+apiRoutes.use(notificationRoutes);
+apiRoutes.use(messagingRoutes);
+apiRoutes.use(emailRoutes);
+apiRoutes.use(settingsRoutes);
+apiRoutes.use(analyticsRoutes);
+apiRoutes.use(viewRoutes);
+apiRoutes.use(systemRoutes);

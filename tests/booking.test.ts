@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { prisma } from "~/lib/prisma";
-import { checkTrainersFor, getCourseAreas, getCourseDates, getCourseSlots, getTrainerSlots } from "~/services/availability";
-import { assignTrainer, cancelBooking, completeSession, confirmBooking, createBooking, getBookingForActor, rejectBooking, scheduleSession, unassignTrainer } from "~/services/bookings";
-import { createReview } from "~/services/reviews";
-import { saveSettings, DEFAULT_SETTINGS } from "~/services/settings";
-import { dateOnly, dhakaToUtc } from "~/lib/time";
-import type { SessionUser } from "~/lib/session";
+import { prisma } from "~/config/database";
+import { checkTrainersFor, getCourseAreas, getCourseDates, getCourseSlots, getTrainerSlots } from "~/modules/availability/availability.service";
+import { assignTrainer, cancelBooking, completeSession, confirmBooking, createBooking, getBookingForActor, rejectBooking, scheduleSession, unassignTrainer } from "~/modules/train/train.service";
+import { createReview } from "~/modules/review/review.service";
+import { saveSettings, DEFAULT_SETTINGS } from "~/modules/settings/settings.service";
+import { dateOnly, dhakaToUtc } from "~/shared/time";
+import type { SessionUser } from "~/modules/auth/auth.model";
 import { futureDate, makeTrainer, makeUser, makeWorld, resetDb } from "./helpers";
 
 let world: Awaited<ReturnType<typeof makeWorld>>;

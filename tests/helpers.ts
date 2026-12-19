@@ -1,9 +1,9 @@
-import { prisma } from "~/lib/prisma";
-import { redis, startRedis } from "~/lib/redis";
-import { hashPassword } from "~/lib/password";
-import type { SessionUser } from "~/lib/session";
+import { prisma } from "~/config/database";
+import { redis, startRedis } from "~/config/redis";
+import { hashPassword } from "~/shared/password";
+import type { SessionUser } from "~/modules/auth/auth.model";
 import type { Role } from "@prisma/client";
-import { addDays, dayOfWeek, todayInDhaka } from "~/lib/time";
+import { addDays, dayOfWeek, todayInDhaka } from "~/shared/time";
 
 let n = 0;
 const uid = () => `${Date.now().toString(36)}${(n++).toString(36)}`;

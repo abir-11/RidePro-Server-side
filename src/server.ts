@@ -1,22 +1,20 @@
 import { createApp } from "./app";
-import { deliverQueuedEmail } from "./lib/email";
-import { jobsReady, startJobs, stopJobs } from "./lib/jobs";
-import { prisma } from "./lib/prisma";
-import { closeRedis, startRedis } from "./lib/redis";
-import { sendDueReminders } from "./services/bookings";
-import { dispatchMessages } from "./services/messaging";
-import { dispatchEmails } from "./services/mailer";
-import { purgeExpiredAuth } from "./lib/auth";
-
-const port = Number(process.env.PORT || 4000);
-const host = process.env.HOST || "127.0.0.1";
+import { prisma } from "./config/database";
+import { env } from "./config/env";
+import { closeMailer } from "./config/mailer";
+import { closeRedis, startRedis } from "./config/redis";
+import { purgeExpiredAuth } from "./modules/auth/session.service";
+import { deliverQueuedEmail, dispatchEmails } from "./modules/email/email.service";
+import { dispatchMessages } from "./modules/messaging/messaging.service";
+import { sendDueReminders } from "./modules/train/train.service";
+import { jobsReady, startJobs, stopJobs } from "./shared/jobs";
 
 // Connect now rather than during the first visitor's request.
 startRedis();
 void prisma.$connect().catch((e) => console.error("[database] not reachable yet:", (e as Error).name));
 
-const server = createApp().listen(port, host, () => {
-  console.log(`RidePro API listening on http://${host}:${port}`);
+const server = createApp().listen(env.port, env.host, () => {
+  console.log(`RidePro API listening on http://${env.host}:${env.port}`);
 });
 
 // Background work: outgoing WhatsApp/SMS every minute, session reminders every 15 minutes, queued emails.
@@ -46,6 +44,7 @@ async function shutdown() {
   server.closeIdleConnections();
   await stopJobs();
   await closed;
+  closeMailer();
   await closeRedis();
   await prisma.$disconnect();
   process.exit(0);

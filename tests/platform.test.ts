@@ -1,23 +1,23 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFakes } from "./fakes";
 import { futureDate, makeTrainer, makeUser, makeWorld, resetDb } from "./helpers";
-import { prisma } from "~/lib/prisma";
-import type { SessionUser } from "~/lib/session";
-import type { bikeSchema } from "~/lib/validations/misc";
+import { prisma } from "~/config/database";
+import type { SessionUser } from "~/modules/auth/auth.model";
+import type { bikeSchema } from "~/modules/bike/bike.validation";
 import type { z } from "zod";
-import { getCourseSlots, getCourseTrainers } from "~/services/availability";
-import { assignTrainer, cancelBooking, changeBike, completeSession, confirmBooking, createBooking, getAssignmentView, scheduleSession, unassignTrainer } from "~/services/bookings";
-import { createBike, deleteBike, getPublicBike, getPublicBikes, restoreBike, updateBike } from "~/services/bikes";
-import { adminListConversations, adminReadConversation, getConversation, listConversations, openConversation, removeMessage, sendMessage, setConversationClosed, unreadMessages } from "~/services/chat";
-import { closeAccount, createStudent, createTrainer, editTrainer, restoreAccount, setModerator } from "~/services/accounts";
-import { activateTrainer, checkActivationToken, requestPasswordReset, resetPassword } from "~/services/users";
-import { addDocument, decideApplication, resendActivation, reviewDocument, saveApplication, submitApplication } from "~/services/applications";
-import { DEFAULT_APPLICATION_SETTINGS, saveApplicationSettings } from "~/services/settings";
-import { dispatchEmails, queueEventMail, retryEmail } from "~/services/mailer";
-import { deleteNotifications, notify } from "~/services/notifications";
-import { exportCsv } from "~/services/exports";
-import { getHomeData } from "~/services/public";
-import { copyStoredFile, deleteStoredFile, readStoredFile, saveFile, validateUpload } from "~/lib/storage";
+import { getCourseSlots, getCourseTrainers } from "~/modules/availability/availability.service";
+import { assignTrainer, cancelBooking, changeBike, completeSession, confirmBooking, createBooking, getAssignmentView, scheduleSession, unassignTrainer } from "~/modules/train/train.service";
+import { createBike, deleteBike, getPublicBike, getPublicBikes, restoreBike, updateBike } from "~/modules/bike/bike.service";
+import { adminListConversations, adminReadConversation, getConversation, listConversations, openConversation, removeMessage, sendMessage, setConversationClosed, unreadMessages } from "~/modules/chat/chat.service";
+import { closeAccount, createStudent, createTrainer, editTrainer, restoreAccount, setModerator } from "~/modules/admin/admin.service";
+import { activateTrainer, checkActivationToken, requestPasswordReset, resetPassword } from "~/modules/auth/auth.service";
+import { addDocument, decideApplication, resendActivation, reviewDocument, saveApplication, submitApplication } from "~/modules/application/application.service";
+import { DEFAULT_APPLICATION_SETTINGS, saveApplicationSettings } from "~/modules/settings/settings.service";
+import { dispatchEmails, queueEventMail, retryEmail } from "~/modules/email/email.service";
+import { deleteNotifications, notify } from "~/modules/notification/notification.service";
+import { exportCsv } from "~/modules/admin/export.service";
+import { getHomeData } from "~/modules/site/site.service";
+import { copyStoredFile, deleteStoredFile, readStoredFile, saveFile, validateUpload } from "~/shared/storage";
 
 let fakes: Awaited<ReturnType<typeof startFakes>>;
 beforeAll(async () => void (fakes = await startFakes()));
@@ -25,7 +25,7 @@ afterAll(() => fakes.stop());
 beforeEach(async () => {
   await resetDb();
   fakes.mails.length = 0;
-  fakes.state.mailStatus = 200;
+  fakes.state.mailDown = false;
 });
 
 type World = Awaited<ReturnType<typeof makeWorld>>;
@@ -198,14 +198,19 @@ describe("event emails", () => {
     await scheduleSession(admin, x.id, { date, startMinute: 600 });
     await dispatchEmails(50);
     await dispatchEmails(50);
-    expect(subjects(student.email).sort()).toEqual(["A trainer is assigned to your booking", "A trainer is assigned to your booking", "We received your booking request", "Your booking is confirmed", "Your session has a new time"]);
+    expect(subjects(student.email).sort()).toEqual(["A trainer is assigned to your booking", "A trainer is assigned to your booking", "We received your booking request", "Your Train Pass is approved", "Your session has a new time"]);
     expect(subjects(a.user.email).sort()).toEqual(["A booking was removed from your schedule", "You have a new booking"]);
     expect(subjects(b.user.email).sort()).toEqual(["A session has a new time", "Booking confirmed", "You have a new booking"]);
-    const confirmed = fakes.mails.find((m) => m.to === student.email && m.subject.startsWith("Your booking is confirmed"))!;
-    for (const t of [x.code, "Yamaha FZ-S", b.user.name, "Mirpur", "Confirmed", "/dashboard/user/bookings"]) expect(confirmed.html).toContain(t);
+    const pass = fakes.mails.find((m) => m.to === student.email && m.subject.startsWith("Your Train Pass is approved"))!;
+    const passId = x.code.replace("RP-", "TP-");
+    for (const t of [passId, x.code, student.name, "Mirpur", "Yamaha FZ-S", b.user.name, "Approved", "/dashboard/user/bookings"]) expect(pass.html).toContain(t);
+    // The approval is the first email with a pass, and a new time sends a replacement.
+    expect(fakes.mails.filter((m) => m.to === student.email && m.html.includes(passId)).map((m) => m.subject.replace(/ \(.*/, ""))).toEqual(["Your Train Pass is approved", "Your session has a new time"]);
+    expect(fakes.mails.find((m) => m.subject.startsWith("Your session has a new time"))!.html).toContain("It replaces the one we sent before");
     await cancelBooking(admin, x.id, "Trainer is ill");
     await dispatchEmails(50);
     expect(subjects(student.email)).toContain("Your booking was cancelled");
+    expect(fakes.mails.at(-1)!.text + fakes.mails.at(-2)!.text).toContain(`Your Train Pass ${passId} is no longer valid.`);
   });
 
   it("covers completion and unassignment, and respects the email setting", async () => {
@@ -220,7 +225,17 @@ describe("event emails", () => {
     await completeSession(a.user, x.id, {});
     await dispatchEmails(50);
     expect(subjects(a.user.email)).toEqual([]);
-    expect(subjects(student.email)).toEqual(expect.arrayContaining(["We are finding you another trainer", "Your booking is confirmed", "You completed your course"]));
+    expect(subjects(student.email)).toEqual(expect.arrayContaining(["We are finding you another trainer", "Your Train Pass is approved", "You completed your course"]));
+  });
+
+  it("sends the Train Pass even when booking emails are switched off", async () => {
+    const { admin, a, student, book } = await setup();
+    await prisma.userProfile.update({ where: { userId: student.id }, data: { emailNotifications: false } });
+    const x = await book(student);
+    await assignTrainer(admin, x.id, { trainerId: a.profile.id });
+    await confirmBooking(admin, x.id);
+    await dispatchEmails(50);
+    expect(subjects(student.email)).toEqual(["Your Train Pass is approved"]);
   });
 
   it("survives an outage, retries later and never sends twice", async () => {
@@ -229,12 +244,12 @@ describe("event emails", () => {
     await queueEventMail(mail);
     expect(await prisma.emailDelivery.count()).toBe(1);
     expect((await prisma.emailDelivery.findFirstOrThrow()).sealed).not.toContain("<b>");
-    fakes.state.mailStatus = 500;
+    fakes.state.mailDown = true;
     await dispatchEmails();
     const row = await prisma.emailDelivery.findFirstOrThrow();
     expect(row).toMatchObject({ status: "PENDING", attempts: 1 });
     expect(row.nextAttemptAt!.getTime()).toBeGreaterThan(Date.now());
-    fakes.state.mailStatus = 200;
+    fakes.state.mailDown = false;
     await prisma.emailDelivery.updateMany({ data: { nextAttemptAt: new Date() } });
     await Promise.all([dispatchEmails(), dispatchEmails(), dispatchEmails()]);
     expect(fakes.mails).toHaveLength(1);
@@ -336,9 +351,10 @@ describe("trainer applications", () => {
 });
 
 describe("administration", () => {
-  it("students have no password reset", async () => {
-    expect(await requestPasswordReset((await makeUser("USER")).email)).toBeNull();
-    expect(await requestPasswordReset((await makeUser("TRAINER")).email)).toBeTruthy();
+  it("students can reset a password, which also confirms their address", async () => {
+    const u = await makeUser("USER", { verified: false });
+    await resetPassword((await requestPasswordReset(u.email))!, "NewPass456!");
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).emailVerified).not.toBeNull();
   });
 
   it("closes and restores accounts, and protects open bookings", async () => {

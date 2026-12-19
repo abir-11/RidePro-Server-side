@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { generateSlots } from "~/services/availability";
-import { dhakaToUtc, utcToDhakaDate, utcToDhakaMinutes, isDateString, minutesToLabel } from "~/lib/time";
-import { hashPassword, verifyPassword, BCRYPT_COST } from "~/lib/password";
-import { sniffMime, validateUpload } from "~/lib/storage";
-import { canAccessPath } from "~/lib/permissions";
-import { registerSchema } from "~/lib/validations/auth";
-import { bdPhone } from "~/lib/validations/common";
+import { generateSlots } from "~/modules/availability/availability.slots";
+import { dhakaToUtc, utcToDhakaDate, utcToDhakaMinutes, isDateString, minutesToLabel } from "~/shared/time";
+import { hashPassword, verifyPassword, BCRYPT_COST } from "~/shared/password";
+import { sniffMime, validateUpload } from "~/shared/storage";
+import { canAccessPath } from "~/shared/permissions";
+import { registerSchema } from "~/modules/auth/auth.validation";
+import { bdPhone } from "~/shared/validation";
 
 describe("time helpers (Asia/Dhaka)", () => {
   it("converts local Dhaka time to UTC and back", () => {
@@ -94,9 +94,9 @@ describe("validation", () => {
     expect(bdPhone.safeParse("12345").success).toBe(false);
   });
   it("requires matching strong passwords on registration", () => {
-    const base = { name: "Test", email: "a@b.co", phone: "01712345678" };
+    const base = { name: "Test", email: "a@b.co", };
     expect(registerSchema.safeParse({ ...base, password: "weak", confirmPassword: "weak" }).success).toBe(false);
-    expect(registerSchema.safeParse({ ...base, password: "Strong123", confirmPassword: "Strong124" }).success).toBe(false);
-    expect(registerSchema.safeParse({ ...base, password: "Strong123", confirmPassword: "Strong123" }).success).toBe(true);
+    expect(registerSchema.safeParse({ ...base, password: "Strong123!", confirmPassword: "Strong124!" }).success).toBe(false);
+    expect(registerSchema.safeParse({ ...base, password: "Strong123!", confirmPassword: "Strong123!" }).success).toBe(true);
   });
 });

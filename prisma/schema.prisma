@@ -285,22 +285,31 @@ model RefreshSession {
 }
 
 // A Google sign-in that still waits for its emailed code. Holds the identity Google confirmed.
+/// What a correct code finishes: a Google sign-in, a new email and password account, or a first password sign-in.
+enum OtpPurpose {
+  GOOGLE
+  SIGNUP
+  LOGIN
+}
+
 model OtpChallenge {
-  id         String    @id @default(cuid())
-  tokenHash  String    @unique // ties the challenge to one browser through an HTTP-only cookie
-  email      String
-  googleId   String
-  name       String
-  pictureUrl String?
-  nextPath   String?
-  codeHash   String? // keyed hash, null until a code was sent
-  expiresAt  DateTime
-  attempts   Int       @default(0)
-  sendCount  Int       @default(0)
-  lastSentAt DateTime?
-  consumedAt DateTime?
-  ipAddress  String?
-  createdAt  DateTime  @default(now())
+  id           String     @id @default(cuid())
+  tokenHash    String     @unique // ties the challenge to one browser through an HTTP-only cookie
+  purpose      OtpPurpose @default(GOOGLE)
+  email        String
+  googleId     String? // only for GOOGLE
+  passwordHash String? // SIGNUP and LOGIN: the bcrypt hash, cleared once the code is used
+  name         String
+  pictureUrl   String?
+  nextPath     String?
+  codeHash     String? // keyed hash, null until a code was sent
+  expiresAt    DateTime
+  attempts     Int        @default(0)
+  sendCount    Int        @default(0)
+  lastSentAt   DateTime?
+  consumedAt   DateTime?
+  ipAddress    String?
+  createdAt    DateTime   @default(now())
 
   @@index([email, consumedAt])
   @@index([expiresAt])

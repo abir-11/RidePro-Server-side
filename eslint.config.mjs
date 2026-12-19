@@ -3,7 +3,7 @@ import tseslint from "typescript-eslint";
 import globals from "globals";
 
 export default tseslint.config(
-  { ignores: ["dist/**", "node_modules/**", "src/routes.gen.ts"] },
+  { ignores: ["dist/**", "node_modules/**", "src/migrations.gen.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

@@ -35,10 +35,10 @@ async function cut() {
 const until = (fn: () => unknown, ms = 8000) => vi.waitFor(async () => expect(await fn()).toBeTruthy(), { timeout: ms, interval: 50 });
 
 describe.skipIf(!available)("Redis layer", () => {
-  let cache: typeof import("~/lib/cache");
-  let redisLib: typeof import("~/lib/redis");
-  let jobs: typeof import("~/lib/jobs");
-  let limits: typeof import("~/lib/rate-limit");
+  let cache: typeof import("~/shared/cache");
+  let redisLib: typeof import("~/config/redis");
+  let jobs: typeof import("~/shared/jobs");
+  let limits: typeof import("~/shared/rate-limit");
 
   beforeAll(async () => {
     await restore();
@@ -46,10 +46,10 @@ describe.skipIf(!available)("Redis layer", () => {
     process.env.REDIS_URL = `redis://127.0.0.1:${port}/${TARGET.db}`;
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
-    cache = await import("~/lib/cache");
-    redisLib = await import("~/lib/redis");
-    jobs = await import("~/lib/jobs");
-    limits = await import("~/lib/rate-limit");
+    cache = await import("~/shared/cache");
+    redisLib = await import("~/config/redis");
+    jobs = await import("~/shared/jobs");
+    limits = await import("~/shared/rate-limit");
     redisLib.startRedis();
     await until(() => redisLib.redis());
   });

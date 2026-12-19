@@ -1,14 +1,20 @@
 import { createHmac } from "crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prisma } from "~/lib/prisma";
-import type { SessionUser } from "~/lib/session";
-import { paymentSubmissionSchema } from "~/lib/validations/booking";
-import { assignTrainer, cancelBooking, createBooking } from "~/services/bookings";
-import { dispatchMessages, markSentManually, retryMessage } from "~/services/messaging";
-import { getPaymentForStudent, reviewSubmission, submitPayment, updatePayment } from "~/services/payments";
-import { DEFAULT_MESSAGING_SETTINGS, DEFAULT_PAYMENT_SETTINGS, savePaymentSettings, saveMessagingSettings } from "~/services/settings";
-import { saveFile, validateUpload } from "~/lib/storage";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { prisma } from "~/config/database";
+import type { SessionUser } from "~/modules/auth/auth.model";
+import { paymentSubmissionSchema } from "~/modules/payment/payment.validation";
+import { assignTrainer, cancelBooking, createBooking } from "~/modules/train/train.service";
+import { dispatchMessages, markSentManually, retryMessage } from "~/modules/messaging/messaging.service";
+import { getPaymentForStudent, reviewSubmission, submitPayment, updatePayment } from "~/modules/payment/payment.service";
+import { DEFAULT_MESSAGING_SETTINGS, DEFAULT_PAYMENT_SETTINGS, savePaymentSettings, saveMessagingSettings } from "~/modules/settings/settings.service";
+import { saveFile, validateUpload } from "~/shared/storage";
 import { futureDate, makeTrainer, makeUser, makeWorld, resetDb } from "./helpers";
+import { startServer } from "./server";
+
+const request = fetch; // some tests replace the global one
+let api: Awaited<ReturnType<typeof startServer>>;
+beforeAll(async () => void (api = await startServer()));
+afterAll(() => api.stop());
 
 let world: Awaited<ReturnType<typeof makeWorld>>;
 let trainer: Awaited<ReturnType<typeof makeTrainer>>;
@@ -94,7 +100,7 @@ describe("bKash payment", () => {
     expect(paymentSubmissionSchema.safeParse({ transactionId: "9JK2ABCD3E", senderNumber: "12345" }).success).toBe(false);
   });
   it("serves the QR only while payments are active", async () => {
-    const { GET } = await import("~/routes/payment-assets/bkash-qr/route");
+    const GET = () => fetch(`${api.base}/api/payment-assets/bkash-qr`);
     expect((await GET()).status).toBe(404);
     const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
     const qrKey = await saveFile("payment-assets", await validateUpload(new File([png], "qr.png", { type: "image/png" }), "image"));
@@ -145,10 +151,9 @@ describe("WhatsApp and SMS", () => {
     await dispatchMessages();
     expect(f).toHaveBeenCalledTimes(1);
 
-    const { POST } = await import("~/routes/webhooks/whatsapp/route");
     const receipt = (status: string, secret = "test-app-secret") => {
       const body = JSON.stringify({ entry: [{ changes: [{ value: { statuses: [{ id: "wamid.1", status, timestamp: "1790000000" }] } }] }] });
-      return POST(new Request("http://localhost/api/webhooks/whatsapp", { method: "POST", body, headers: { "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}` } }));
+      return request(`${api.base}/api/webhooks/whatsapp`, { method: "POST", body, headers: { "content-type": "application/json", "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}` } });
     };
     expect((await receipt("read", "wrong-secret")).status).toBe(401);
     expect((await messages())[0]!.status).toBe("SENT");
@@ -171,8 +176,7 @@ describe("WhatsApp and SMS", () => {
     expect(m!.lastError).toContain("132001");
   });
   it("checks the webhook verify token", async () => {
-    const { GET } = await import("~/routes/webhooks/whatsapp/route");
-    const ask = (token: string) => GET(new Request(`http://localhost/api/webhooks/whatsapp?hub.mode=subscribe&hub.challenge=42&hub.verify_token=${token}`));
+    const ask = (token: string) => fetch(`${api.base}/api/webhooks/whatsapp?hub.mode=subscribe&hub.challenge=42&hub.verify_token=${token}`);
     expect((await ask("")).status).toBe(403); // not configured
     vi.stubEnv("WHATSAPP_VERIFY_TOKEN", "letmein");
     expect((await ask("nope")).status).toBe(403);

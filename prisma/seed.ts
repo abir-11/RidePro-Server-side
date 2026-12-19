@@ -4,8 +4,8 @@ import bcrypt from "bcryptjs";
 import { createHash, randomUUID } from "crypto";
 import { copyFileSync, mkdirSync, readFileSync } from "fs";
 import path from "path";
-import { addDays, dateOnly, dhakaToUtc, todayInDhaka } from "../src/lib/time";
-import { slugify } from "../src/lib/utils";
+import { addDays, dateOnly, dhakaToUtc, todayInDhaka } from "../src/shared/time";
+import { slugify } from "../src/shared/utils";
 
 const prisma = new PrismaClient();
 
@@ -158,7 +158,7 @@ async function main() {
   const students: Record<string, string> = {};
   for (const s of studentDefs) {
     const u = await prisma.user.create({
-      data: { name: s.name, email: s.email, phone: s.phone, role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A(s.area), gender: s.gender as Gender, address: `${s.area.split("/")[1]}, ${s.area.split("/")[0]}` } } },
+      data: { name: s.name, email: s.email, phone: s.phone, passwordHash: demoHash, role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A(s.area), gender: s.gender as Gender, address: `${s.area.split("/")[1]}, ${s.area.split("/")[0]}` } } },
     });
     students[s.email] = u.id;
   }
@@ -313,7 +313,7 @@ async function main() {
   }
 
   // ── Pending trainer applications from students ──
-  const applicant = await prisma.user.create({ data: { name: "Imran Kabir", email: "imran@ridepro.test", phone: "01911000001", role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A("Dhaka/Badda") } } } });
+  const applicant = await prisma.user.create({ data: { name: "Imran Kabir", email: "imran@ridepro.test", phone: "01911000001", passwordHash: demoHash, role: "USER", emailVerified: new Date(), profile: { create: { preferredAreaId: A("Dhaka/Badda") } } } });
   const badda = await prisma.area.findUniqueOrThrow({ where: { id: A("Dhaka/Badda") }, include: { district: true } });
   const pendingApp = await prisma.trainerApplication.create({
     data: {
@@ -328,7 +328,7 @@ async function main() {
     const s = storeAsset(file, "documents");
     await prisma.trainerDocument.create({ data: { applicationId: pendingApp.id, type, storageKey: s.key, originalName: `${type.toLowerCase()}${path.extname(file)}`, mimeType: mime, sizeBytes: s.size, sha256: s.sha256 } });
   }
-  const applicant2 = await prisma.user.create({ data: { name: "Lamia Sarker", email: "lamia@ridepro.test", phone: "01911000002", role: "USER", emailVerified: new Date(), profile: { create: {} } } });
+  const applicant2 = await prisma.user.create({ data: { name: "Lamia Sarker", email: "lamia@ridepro.test", phone: "01911000002", passwordHash: demoHash, role: "USER", emailVerified: new Date(), profile: { create: {} } } });
   const app2 = await prisma.trainerApplication.create({
     data: {
       userId: applicant2.id, status: "RESUBMISSION_REQUIRED", fullName: "Lamia Sarker", email: "lamia@ridepro.test", phone: "01911000002", dateOfBirth: dateOnly("1993-02-11"), gender: "FEMALE",
@@ -370,7 +370,7 @@ async function main() {
 
   console.log("Seed complete.");
   console.log(`  Admin:    ${ADMIN_EMAIL} / (SEED_ADMIN_PASSWORD)`);
-  console.log(`  Students: sign in with Google only, so demo students show data but cannot be opened`);
+  console.log(`  Student:  rahim@ridepro.test / (SEED_DEMO_PASSWORD)`);
   console.log(`  Trainer:  tanvir@ridepro.test / (SEED_DEMO_PASSWORD)`);
 }
 

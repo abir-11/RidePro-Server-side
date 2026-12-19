@@ -3,7 +3,7 @@ import type { AddressInfo } from "net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFakes } from "./fakes";
 import { makeUser, resetDb } from "./helpers";
-import { prisma } from "~/lib/prisma";
+import { prisma } from "~/config/database";
 
 // The whole sign-in over real HTTP: Google redirect, ID token checks, emailed code, cookies, refresh and sign-out.
 let fakes: Awaited<ReturnType<typeof startFakes>>;
@@ -26,7 +26,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await resetDb();
   fakes.mails.length = 0;
-  fakes.state.mailStatus = 200;
+  fakes.state.mailDown = false;
   ip++;
 });
 
@@ -109,9 +109,15 @@ describe("Google sign-in with an emailed code", () => {
     const b = await signIn({ sub: "g-2", email: u.email.toUpperCase(), name: "X" });
     expect((await b.session()).user.id).toBe(u.id);
     expect(await prisma.user.count()).toBe(1);
-    expect(await prisma.user.findFirstOrThrow()).toMatchObject({ googleId: "g-2", passwordHash: null });
+    expect(await prisma.user.findFirstOrThrow()).toMatchObject({ googleId: "g-2", passwordHash: expect.any(String) });
     await signIn({ sub: "g-2", email: u.email, name: "X" });
     expect(await prisma.user.count()).toBe(1);
+  });
+
+  it("drops a password that was set before the address was confirmed", async () => {
+    const u = await makeUser("USER", { password: "OldPass123", verified: false });
+    await signIn({ sub: "g-9", email: u.email, name: "X" });
+    expect(await prisma.user.findFirstOrThrow()).toMatchObject({ googleId: "g-9", passwordHash: null });
   });
 
   it("keeps the role and password of trainers and admins", async () => {
@@ -153,7 +159,7 @@ describe("Google sign-in with an emailed code", () => {
     expect(q.get("redirect_uri")).toBe(`${ORIGIN}/api/auth/google/callback`);
     expect(q.get("code_challenge_method")).toBe("S256");
     expect(res.headers.get("location")! + res.headers.getSetCookie().join()).not.toContain("test-secret");
-    const { safeNextPath } = await import("~/services/google");
+    const { safeNextPath } = await import("~/shared/safe-path");
     for (const p of ["https://evil.example", "//evil.example", "/\\evil.example", "/api/auth/logout", "javascript:alert(1)"]) expect(safeNextPath(p)).toBeNull();
     expect(safeNextPath("/book?bike=a&x=1")).toBe("/book?bike=a&x=1");
   });
@@ -192,7 +198,7 @@ describe("Google sign-in with an emailed code", () => {
   });
 
   it("stops the sign-in when the email cannot be sent", async () => {
-    fakes.state.mailStatus = 500;
+    fakes.state.mailDown = true;
     const b = new Browser();
     expect(await b.google(rina)).toBe("/login?error=email");
     expect(b.jar.has("rp_otp")).toBe(false);
@@ -214,9 +220,9 @@ describe("Google sign-in with an emailed code", () => {
     expect(out.join("\n")).not.toContain(fakes.codeFor("rina@gmail.test"));
     // Also when email is not set up in development.
     const env = { ...process.env };
-    Object.assign(process.env, { NODE_ENV: "development", RESEND_API_KEY: "" });
+    Object.assign(process.env, { NODE_ENV: "development", EMAIL_USER: "" });
     const info = vi.spyOn(console, "info").mockImplementation((...a) => void out.push(a.join(" ")));
-    const { sendEmail } = await import("~/lib/email");
+    const { sendEmail } = await import("~/modules/email/email.service");
     await sendEmail({ to: "a@b.test", subject: "s", text: "code 424242", secret: true });
     info.mockRestore();
     Object.assign(process.env, env);
@@ -287,7 +293,7 @@ describe("access and refresh tokens", () => {
   });
 
   it("marks cookies Secure in production", async () => {
-    const { buildCookie } = await import("~/lib/auth");
+    const { buildCookie } = await import("~/modules/auth/session.service");
     const before = { ...process.env };
     Object.assign(process.env, { NODE_ENV: "production" });
     delete process.env.COOKIE_SECURE;

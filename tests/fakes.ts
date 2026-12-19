@@ -1,11 +1,15 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { simpleParser } from "mailparser";
+import { SMTPServer } from "smtp-server";
+import { closeMailer } from "~/config/mailer";
 
-export type SentMail = { to: string; subject: string; text: string; html: string; key?: string };
+export type SentMail = { to: string; from: string; subject: string; text: string; html: string; id: string };
 
 /**
- * Stand-ins for Google and Resend on a local port, so sign-in and email run end to end without
+ * Stand-ins for Google and Gmail on local ports, so sign-in and email run end to end without
  * touching either service. The API only accepts GOOGLE_TEST_PROVIDER while NODE_ENV is "test".
  */
 export async function startFakes() {
@@ -13,7 +17,7 @@ export async function startFakes() {
   const jwk = { ...(await exportJWK(publicKey)), kid: "test", alg: "RS256", use: "sig" };
   const codes = new Map<string, { claims: Record<string, unknown>; challenge: string; redirectUri: string }>();
   const mails: SentMail[] = [];
-  const state = { mailStatus: 200, base: "", lastToken: {} as Record<string, string> };
+  const state = { mailDown: false, base: "", lastToken: {} as Record<string, string> };
 
   const server = createServer((req, res) => {
     let raw = "";
@@ -22,19 +26,11 @@ export async function startFakes() {
       const json = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       const url = new URL(req.url!, state.base);
       if (url.pathname === "/certs") return json(200, { keys: [jwk] });
-      if (url.pathname === "/emails") {
-        if (state.mailStatus !== 200) return json(state.mailStatus, { name: "application_error", message: "Fake outage" });
-        const m = JSON.parse(raw) as SentMail;
-        const key = req.headers["idempotency-key"] as string | undefined;
-        if (!key || !mails.some((x) => x.key === key)) mails.push({ ...m, to: String(m.to), key });
-        return json(200, { id: `mail-${mails.length}` });
-      }
       if (url.pathname === "/token") {
         const b = Object.fromEntries(new URLSearchParams(raw));
         state.lastToken = b;
         const c = codes.get(b.code!);
         codes.delete(b.code!); // codes work once
-        const { createHash } = await import("node:crypto");
         const verifier = createHash("sha256").update(b.code_verifier ?? "").digest("base64url");
         if (!c || b.client_secret !== process.env.GOOGLE_CLIENT_SECRET || c.redirectUri !== b.redirect_uri || c.challenge !== verifier) return json(400, { error: "invalid_grant" });
         const { iss, aud, exp, ...claims } = c.claims;
@@ -47,9 +43,25 @@ export async function startFakes() {
   await new Promise((r) => server.once("listening", r));
   state.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
+  const smtp = new SMTPServer({
+    allowInsecureAuth: true,
+    disabledCommands: ["STARTTLS"],
+    onAuth: (auth, _session, done) => (auth.username === process.env.EMAIL_USER && auth.password === "app-password" ? done(null, { user: auth.username }) : done(new Error("Invalid login"))),
+    onData(stream, _session, done) {
+      simpleParser(stream).then((m) => {
+        if (state.mailDown) return done(Object.assign(new Error("Fake outage"), { responseCode: 451 }));
+        mails.push({ to: [m.to].flat()[0]?.text ?? "", from: m.from?.text ?? "", subject: m.subject ?? "", text: m.text ?? "", html: m.html || "", id: m.messageId ?? "" });
+        done();
+      }, done);
+    },
+  });
+  smtp.on("error", () => {});
+  await new Promise<void>((r) => smtp.listen(0, "127.0.0.1", () => r()));
+
   Object.assign(process.env, {
     GOOGLE_CLIENT_ID: "test-client", GOOGLE_CLIENT_SECRET: "test-secret", GOOGLE_TEST_PROVIDER: state.base,
-    RESEND_API_KEY: "re_test", RESEND_BASE_URL: state.base, EMAIL_FROM: "RidePro <hello@ridepro.example>", EMAIL_DOMAIN_VERIFIED: "true",
+    // Google shows App Passwords with spaces. They must not matter.
+    EMAIL_USER: "ridepro@mail.test", EMAIL_PASS: "app-pass word", EMAIL_HOST: "127.0.0.1", EMAIL_PORT: String((smtp.server.address() as AddressInfo).port),
   });
 
   return {
@@ -63,6 +75,9 @@ export async function startFakes() {
       codes.set(code, { claims: { nonce: q.get("nonce"), email_verified: true, ...claims }, challenge: q.get("code_challenge")!, redirectUri: q.get("redirect_uri")! });
       return `/api/auth/google/callback?code=${code}&state=${encodeURIComponent(q.get("state")!)}`;
     },
-    stop: () => new Promise<void>((r) => server.close(() => r())),
+    async stop() {
+      closeMailer();
+      await Promise.all([new Promise<void>((r) => server.close(() => r())), new Promise<void>((r) => smtp.close(() => r()))]);
+    },
   };
 }

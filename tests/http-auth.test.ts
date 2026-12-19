@@ -45,12 +45,18 @@ describe("HTTP auth", () => {
     expect(cookieOf(res)).toBe("");
   });
 
-  it("refuses password sign-in for students, who use Google", async () => {
-    const u = await makeUser("USER", { password: "Passw0rd!" });
-    const res = await login(u.email, "Passw0rd!");
-    expect(res.status).toBe(403);
-    expect(cookieOf(res)).toBe("");
-    expect((await login(u.email, "Wrong-pass1")).status).toBe(401); // says nothing about the account
+  it("answers CORS only for the website, with credentials", async () => {
+    const ask = (origin: string) => fetch(`${base}/api/auth/login`, { method: "OPTIONS", headers: { origin, "access-control-request-method": "POST" } });
+    const good = await ask(ORIGIN);
+    expect([good.status, good.headers.get("access-control-allow-origin"), good.headers.get("access-control-allow-credentials")]).toEqual([204, ORIGIN, "true"]);
+    expect((await ask("https://evil.example")).headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("explains a body that is not JSON, or too large", async () => {
+    const send = (body: string) => fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body });
+    const bad = await send("{oops");
+    expect([bad.status, (await bad.json()).error.message]).toEqual([400, "Request body must be valid JSON."]);
+    expect((await send(JSON.stringify({ email: "x".repeat(1_100_000) }))).status).toBe(413);
   });
 
   it("blocks state-changing requests from another origin (CSRF)", async () => {

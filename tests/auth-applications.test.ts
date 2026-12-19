@@ -1,22 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { prisma } from "~/lib/prisma";
-import { verifyPassword } from "~/lib/password";
-import { changePassword, requestPasswordReset, resetPassword, sendVerificationEmail, verifyEmail } from "~/services/users";
-import { addDocument, decideApplication, reviewDocument, saveApplication, submitApplication, authorizeDocumentAccess } from "~/services/applications";
-import { validateUpload } from "~/lib/storage";
+import { prisma } from "~/config/database";
+import { verifyPassword } from "~/shared/password";
+import { changePassword, requestPasswordReset, resetPassword, sendVerificationEmail, verifyEmail } from "~/modules/auth/auth.service";
+import { addDocument, decideApplication, reviewDocument, saveApplication, submitApplication, authorizeDocumentAccess } from "~/modules/application/application.service";
+import { validateUpload } from "~/shared/storage";
 import { makeUser, makeWorld, resetDb } from "./helpers";
 
 beforeEach(resetDb);
-
-describe("registration", () => {
-  it("no longer accepts an email and password", async () => {
-    const { POST } = await import("~/routes/auth/register/route");
-    const origin = process.env.FRONTEND_ORIGIN!;
-    const res = await POST(new Request(`${origin}/api/auth/register`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify({ name: "Rina", email: "rina@test.dev", phone: "01712345678", password: "Strong123", confirmPassword: "Strong123", role: "ADMIN" }) }), { params: Promise.resolve({}) });
-    expect(res.status).toBe(403);
-    expect(await prisma.user.count()).toBe(0);
-  });
-});
 
 describe("email verification", () => {
   it("verifies once with a valid token", async () => {
